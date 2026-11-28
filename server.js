@@ -139,7 +139,8 @@ function getMasterToken() {
 // 1c. Google Drive Cloud Sync & Persistence (Full Agent State + History)
 // ---------------------------------------------------------------------------
 const CLOUD_SYNC_DIR = path.join(__dirname, 'cloud-sync');
-const CLOUD_SYNC_SKIP_DIRS = new Set(['tools', 'agent-browser-profiles', 'browser', 'events', 'tmp', 'cache']);
+const CLOUD_SYNC_SKIP_DIRS = new Set(['tools', 'agent-browser-profiles', 'browser', 'events', 'tmp', 'cache', 'native', 'providers', 'task-workspaces', 'tool-results', 'attachments', 'usage', 'workspaces']);
+let lastDbBackupAt = 0;
 
 function copyDirRecursive(srcDir, dstDir, { overwrite = true, skipDirs = new Set() } = {}) {
   if (!fs.existsSync(srcDir)) return 0;
@@ -198,37 +199,37 @@ function restoreDataFromCloudDrive() {
   }
 }
 
-function syncDataToCloudDrive() {
+async function syncDataToCloudDrive(forceDb = false) {
   try {
-    if (!fs.existsSync(CLOUD_SYNC_DIR)) fs.mkdirSync(CLOUD_SYNC_DIR, { recursive: true });
-    const fileCount = copyDirRecursive(OMB_DATA_DIR, CLOUD_SYNC_DIR, {
-      overwrite: true,
-      skipDirs: CLOUD_SYNC_SKIP_DIRS
-    });
-
-    // Keep explicit messages-backup.db copy as well
-    const dbSrc = path.join(OMB_DATA_DIR, 'messages.db');
-    if (fs.existsSync(dbSrc)) {
-      try { fs.copyFileSync(dbSrc, path.join(CLOUD_SYNC_DIR, 'messages-backup.db')); } catch {}
+    await fs.promises.mkdir(CLOUD_SYNC_DIR, { recursive: true });
+    let fileCount = 0;
+    const criticalFiles = ['bots.json', 'routines.json', 'config.json', 'groups.json'];
+    for (const f of criticalFiles) {
+      const s = path.join(OMB_DATA_DIR, f);
+      const d = path.join(CLOUD_SYNC_DIR, f);
+      try {
+        await fs.promises.copyFile(s, d);
+        fileCount++;
+      } catch {}
     }
-
-    // Also mirror master-token.txt & LIVE_SHARED_CONTEXT.md so login & cross-app context never break
+    const now = Date.now();
+    if (forceDb || now - lastDbBackupAt > 30 * 60 * 1000) {
+      lastDbBackupAt = now;
+      const dbSrc = path.join(OMB_DATA_DIR, 'messages.db');
+      if (fs.existsSync(dbSrc)) {
+        try { await fs.promises.copyFile(dbSrc, path.join(CLOUD_SYNC_DIR, 'messages-backup.db')); fileCount++; } catch {}
+      }
+    }
     const tokenSrc = path.join(OMB_DIR, 'master-token.txt');
     if (fs.existsSync(tokenSrc)) {
-      try { fs.copyFileSync(tokenSrc, path.join(CLOUD_SYNC_DIR, 'master-token.txt')); } catch {}
+      try { await fs.promises.copyFile(tokenSrc, path.join(CLOUD_SYNC_DIR, 'master-token.txt')); } catch {}
     }
     const liveSharedSrc = path.join(process.env.LOCALAPPDATA || '', 'AIStudioHub', 'LIVE_SHARED_CONTEXT.md');
     if (fs.existsSync(liveSharedSrc)) {
-      try { fs.copyFileSync(liveSharedSrc, path.join(CLOUD_SYNC_DIR, 'LIVE_SHARED_CONTEXT.md')); } catch {}
+      try { await fs.promises.copyFile(liveSharedSrc, path.join(CLOUD_SYNC_DIR, 'LIVE_SHARED_CONTEXT.md')); } catch {}
     }
-
-    const manifest = {
-      syncedAt: new Date().toISOString(),
-      location: CLOUD_SYNC_DIR,
-      fileCount,
-      status: 'active'
-    };
-    fs.writeFileSync(path.join(CLOUD_SYNC_DIR, 'sync-manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
+    const manifest = { syncedAt: new Date().toISOString(), location: CLOUD_SYNC_DIR, fileCount, status: 'active' };
+    await fs.promises.writeFile(path.join(CLOUD_SYNC_DIR, 'sync-manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
   } catch (err) {
     console.warn('[Cloud Sync Backup Warning]', err.message);
   }
@@ -319,6 +320,8 @@ let tunnelManuallyStopped = false;
 let isStartingTunnel = false;
 let tunnelProbeFailCount = 0;
 let lastTunnelProbeAt = 0;
+let tunnelBackoffUntil = 0;
+let tunnelBackoffMs = 30000;
 
 function findCloudflaredBin() {
   const p1 = 'C:\\Program Files (x86)\\cloudflared\\cloudflared.exe';
@@ -363,6 +366,9 @@ async function registerWithGateway(url) {
 }
 
 function startCloudflareTunnel() {
+  if (Date.now() < tunnelBackoffUntil) {
+    return Promise.resolve({ running: false, status: 'rate-limited' });
+  }
   if (isStartingTunnel || (tunnelProcess && !tunnelProcess.killed && tunnelUrl && tunnelStatus === 'active')) {
     return Promise.resolve({ running: tunnelStatus === 'active', url: tunnelUrl, status: tunnelStatus });
   }
@@ -385,10 +391,17 @@ function startCloudflareTunnel() {
           tunnelUrl = m[0];
           tunnelStatus = 'active';
           tunnelProbeFailCount = 0;
+          tunnelBackoffMs = 30000;
+          tunnelBackoffUntil = 0;
           lastTunnelProbeAt = Date.now();
           console.log(`[AI Hub] 📱 Cloudflare Tunnel Live: ${tunnelUrl}`);
           registerWithGateway(tunnelUrl).catch(() => {});
           resolve({ running: true, url: tunnelUrl, status: tunnelStatus });
+        }
+        if (text.includes('429') || text.includes('1015')) {
+          tunnelBackoffMs = Math.min(300000, tunnelBackoffMs * 2);
+          tunnelBackoffUntil = Date.now() + tunnelBackoffMs;
+          console.warn(`[AI Hub] Cloudflare quick-tunnel rate-limited (429/1015) — backing off ${Math.round(tunnelBackoffMs / 1000)}s`);
         }
         if (text.includes('ERR') || text.includes('error') || text.includes('failed') || text.includes('closed')) {
           console.warn('[cloudflared log]', text.trim());
@@ -405,7 +418,10 @@ function startCloudflareTunnel() {
           resolved = true;
           resolve({ running: false, status: 'inactive' });
         }
-        if (!tunnelManuallyStopped) setTimeout(() => startCloudflareTunnel().catch(() => {}), 5000);
+        if (!tunnelManuallyStopped) {
+          const delay = Math.max(10000, tunnelBackoffUntil - Date.now());
+          setTimeout(() => startCloudflareTunnel().catch(() => {}), delay);
+        }
       });
       setTimeout(() => {
         if (!resolved) {
@@ -426,16 +442,16 @@ function startCloudflareTunnel() {
 }
 
 async function checkTunnelWatchdog() {
-  if (tunnelManuallyStopped) return;
+  if (tunnelManuallyStopped || Date.now() < tunnelBackoffUntil) return;
   if (!tunnelProcess || !tunnelUrl || tunnelStatus !== 'active') {
     if (!isStartingTunnel) startCloudflareTunnel().catch(() => {});
     return;
   }
   const now = Date.now();
-  if (now - lastTunnelProbeAt < 30000) return;
+  if (now - lastTunnelProbeAt < 60000) return;
   lastTunnelProbeAt = now;
   try {
-    const res = await fetch(`${tunnelUrl}/api/hub/health`, { signal: AbortSignal.timeout(7000) });
+    const res = await fetch(`${tunnelUrl}/api/hub/health`, { signal: AbortSignal.timeout(10000) });
     if (res.ok) {
       tunnelProbeFailCount = 0;
     } else {
@@ -444,7 +460,7 @@ async function checkTunnelWatchdog() {
   } catch {
     tunnelProbeFailCount++;
   }
-  if (tunnelProbeFailCount >= 2) {
+  if (tunnelProbeFailCount >= 4) {
     console.log('[AI Hub] 🔄 Tunnel watchdog: Tunnel unreachable — restarting fresh...');
     tunnelProbeFailCount = 0;
     killTree(tunnelProcess);
