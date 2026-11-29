@@ -1,10 +1,50 @@
+// In-memory isolate cache so we don't burn Cloudflare Free KV's 100k reads/day limit
+let cachedTunnelUrl = null;
+let cachedTunnelAt = 0;
+const CACHE_TTL_MS = 60000;
+
+async function resolveActiveTunnel(env, forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && cachedTunnelUrl && now - cachedTunnelAt < CACHE_TTL_MS) {
+    return cachedTunnelUrl;
+  }
+
+  let activeUrl = null;
+  if (env.GATEWAY_KV) {
+    try {
+      activeUrl = await env.GATEWAY_KV.get('ACTIVE_TUNNEL');
+    } catch {
+      // KV daily quota exceeded or transient error — fall back cleanly below
+    }
+  }
+
+  if (!activeUrl) {
+    try {
+      const ghRes = await fetch(
+        `https://raw.githubusercontent.com/mojtabasafdarimm-maker/AI-Studio-Hub/main/public/active-tunnel.json?_t=${Math.floor(now / 30000)}`
+      );
+      if (ghRes.ok) {
+        const data = await ghRes.json();
+        if (data && data.url) activeUrl = data.url;
+      }
+    } catch {}
+  }
+
+  if (activeUrl) {
+    cachedTunnelUrl = activeUrl;
+    cachedTunnelAt = now;
+    return activeUrl;
+  }
+  return cachedTunnelUrl;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
     // 1. Health check & status
     if (url.pathname === '/_gateway/status') {
-      const activeUrl = env.GATEWAY_KV ? await env.GATEWAY_KV.get('ACTIVE_TUNNEL') : null;
+      const activeUrl = await resolveActiveTunnel(env, false);
       return new Response(JSON.stringify({ ok: true, activeUrl }), {
         headers: { 'Content-Type': 'application/json' }
       });
@@ -19,25 +59,22 @@ export default {
       const data = await request.json().catch(() => ({}));
       if (!data.url) return new Response('Missing tunnel URL', { status: 400 });
 
+      cachedTunnelUrl = data.url;
+      cachedTunnelAt = Date.now();
+      let kvSaved = false;
       if (env.GATEWAY_KV) {
-        await env.GATEWAY_KV.put('ACTIVE_TUNNEL', data.url);
+        try {
+          await env.GATEWAY_KV.put('ACTIVE_TUNNEL', data.url);
+          kvSaved = true;
+        } catch {}
       }
-      return new Response(JSON.stringify({ success: true, url: data.url }), {
+      return new Response(JSON.stringify({ success: true, url: data.url, kvSaved }), {
         headers: { 'Content-Type': 'application/json' }
       });
     }
 
-    // 3. Read the registered active tunnel URL (from KV or GitHub fallback)
-    let activeUrl = env.GATEWAY_KV ? await env.GATEWAY_KV.get('ACTIVE_TUNNEL') : null;
-    if (!activeUrl) {
-      try {
-        const ghRes = await fetch(`https://raw.githubusercontent.com/mojtabasafdarimm-maker/AI-Studio-Hub/main/public/active-tunnel.json?_t=${Date.now()}`);
-        if (ghRes.ok) {
-          const data = await ghRes.json();
-          if (data && data.url) activeUrl = data.url;
-        }
-      } catch {}
-    }
+    // 3. Read the registered active tunnel URL (isolate cache -> KV -> GitHub fallback)
+    let activeUrl = await resolveActiveTunnel(env, false);
 
     if (!activeUrl) {
       return new Response(renderOfflineHtml(), {
@@ -64,6 +101,10 @@ export default {
       proxyReq.headers.set('X-Forwarded-Host', url.host);
 
       const response = await fetch(proxyReq);
+      if (response.status === 530 || response.status === 502) {
+        // Tunnel may have rotated — force refresh cache on next request
+        cachedTunnelAt = 0;
+      }
       const ct = response.headers.get("content-type") || "";
       if (ct.includes("text/event-stream") || url.pathname === "/api/events") {
         const headers = new Headers(response.headers);
@@ -74,6 +115,7 @@ export default {
       }
       return response;
     } catch (err) {
+      cachedTunnelAt = 0;
       return new Response(renderOfflineHtml(err.message), {
         headers: { 'Content-Type': 'text/html; charset=utf-8' },
         status: 502
