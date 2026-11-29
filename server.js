@@ -451,8 +451,12 @@ async function checkTunnelWatchdog() {
   if (now - lastTunnelProbeAt < 60000) return;
   lastTunnelProbeAt = now;
   try {
-    const res = await fetch(`${tunnelUrl}/api/hub/health`, { signal: AbortSignal.timeout(10000) });
-    if (res.ok) {
+    const mt = getMasterToken();
+    const res = await fetch(`${tunnelUrl}/api/hub/health`, {
+      headers: mt ? { Authorization: `Bearer ${mt}` } : {},
+      signal: AbortSignal.timeout(10000)
+    });
+    if (res.ok || res.status === 401) {
       tunnelProbeFailCount = 0;
     } else {
       tunnelProbeFailCount++;
