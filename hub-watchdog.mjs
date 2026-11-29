@@ -29,6 +29,7 @@ export const DEFAULT_WATCHDOG_CONFIG = {
   resetSoonMinutes: 45,  // don't move a bot if the low window refills within this many minutes
   stuckHours: 2,          // a hand-off still "running" after this long is flagged
   excludeBots: [],        // bot names or ids the quota guard must never touch
+  fixedBots: [],          // bot ids pinned to their chosen model (mode "fixed"); every other bot is "auto"
   // Fallback chains per tier. Only subscription accounts; Codex/Claude/API are never auto-spent.
   fallbacks: {
     heavy: [
@@ -141,6 +142,7 @@ async function quotaGuard(state, cfg, bots, allowances, policy) {
   for (const bot of bots) {
     if (!bot?.modelSelection?.instanceId || !bot.threadId) continue;
     if (excluded.has(String(bot.name || '').toLowerCase()) || excluded.has(bot.id)) continue;
+    if ((cfg.fixedBots || []).includes(bot.id)) continue; // fixed: never auto-moved
     const sel = bot.modelSelection;
     const rec = state.moves[bot.id];
 
@@ -482,6 +484,7 @@ export async function getDashboard() {
       lastActivityAt: Math.max(latest?.f || latest?.c || 0, reply?.at || 0) || null,
       lastReply: reply ? String(reply.text || '').replace(/\s+/g, ' ').slice(0, 280) : '',
       attention: attention.items.filter((i) => i.botId === b.id).length,
+      mode: (loadWatchdogConfig().fixedBots || []).includes(b.id) ? 'fixed' : 'auto',
       movedByWatchdog: Boolean(loadState().moves[b.id])
     };
   });
@@ -501,4 +504,27 @@ export async function retryBotThread(botId, threadId, text = 'Please pick up whe
   const j = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(j.error || `HTTP ${res.status}`);
   return { ok: true };
+}
+
+/** Set one bot to "auto" (watchdog may move it on low quota) or "fixed" (stays on its chosen model).
+ *  Switching to fixed puts a bot the watchdog had moved back on its original model. */
+export async function setBotMode(botId, mode) {
+  if (!['auto', 'fixed'].includes(mode)) throw new Error('mode must be "auto" or "fixed"');
+  const cfg = loadWatchdogConfig();
+  const fixed = new Set(cfg.fixedBots || []);
+  if (mode === 'fixed') fixed.add(botId); else fixed.delete(botId);
+  fs.writeFileSync(CONFIG_FILE, JSON.stringify({ ...cfg, fixedBots: [...fixed] }, null, 2), 'utf8');
+  let restored = false;
+  if (mode === 'fixed') {
+    const state = loadState();
+    const rec = state.moves[botId];
+    if (rec) {
+      const bots = (await getJson(`http://127.0.0.1:${ctx.ombPort}/api/bots`)).bots || [];
+      const bot = bots.find((b) => b.id === botId);
+      if (bot) { await patchBotModel(bot, rec.from); restored = true; }
+      delete state.moves[botId];
+      saveState(state);
+    }
+  }
+  return { ok: true, botId, mode, restoredOriginalModel: restored };
 }

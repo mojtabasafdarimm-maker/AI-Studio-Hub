@@ -105,11 +105,12 @@ h2{font-size:13px;font-weight:650;text-transform:uppercase;letter-spacing:.04em;
     const bots = [...d.bots].sort((a, b) => (order[a.status] - order[b.status]) || ((b.lastActivityAt || 0) - (a.lastActivityAt || 0))).map((b) => `
       <div class="card bot">
         <div class="row"><span class="name grow">${esc(b.name)}</span><span class="pill s-${esc(b.status)}">${b.status === 'needs-you' ? 'Needs you' : b.status[0].toUpperCase() + b.status.slice(1)}</span></div>
-        <div class="row muted"><span class="grow">${esc(b.account || '')} · ${esc(b.model || '')}${b.movedByWatchdog ? ' · auto-moved' : ''}</span><span class="num" style="color:${barColor(b.headroom)}">${pct(b.headroom)}</span></div>
+        <div class="row muted"><span class="grow">${esc(b.account || '')} · ${esc(b.model || '')}${b.mode === 'fixed' ? ' · fixed' : b.movedByWatchdog ? ' · auto-moved' : ''}</span><span class="num" style="color:${barColor(b.headroom)}">${pct(b.headroom)}</span></div>
         ${b.lastTask ? `<div class="muted">Task: ${esc(b.lastTask)}</div>` : ''}
         <div class="reply">${esc(b.lastReply || 'No reply yet.')}</div>
         <div class="row"><span class="muted grow">${esc(ago(b.lastActivityAt))}</span>
           <div class="btns">
+            <button type="button" data-mode="${esc(b.id)}" data-to="${b.mode === 'fixed' ? 'auto' : 'fixed'}" aria-label="${esc(b.name)} is ${b.mode}. Tap to switch to ${b.mode === 'fixed' ? 'auto' : 'fixed'}">${b.mode === 'fixed' ? 'Fixed' : 'Auto'}</button>
             <a href="${threadLink(b.threadId, b.id)}">Open</a>
             ${b.status === 'running' ? '' : `<button type="button" data-retry="${esc(b.id)}" data-thread="${esc(b.threadId)}">Retry</button>`}
           </div>
@@ -139,6 +140,13 @@ h2{font-size:13px;font-weight:650;text-transform:uppercase;letter-spacing:.04em;
   document.addEventListener('click', async (ev) => {
     const ack = ev.target.closest('[data-ack]');
     const retry = ev.target.closest('[data-retry]');
+    const mode = ev.target.closest('[data-mode]');
+    if (mode) {
+      mode.disabled = true;
+      try { await api('/api/hub/bot-mode', { method: 'POST', body: JSON.stringify({ botId: mode.dataset.mode, mode: mode.dataset.to }) }); toast('Set to ' + mode.dataset.to); load(); }
+      catch (e) { mode.disabled = false; toast('Could not change: ' + e.message); }
+      return;
+    }
     if (ack) {
       ack.disabled = true;
       try { await api('/api/hub/attention/ack', { method: 'POST', body: JSON.stringify({ keys: [ack.dataset.ack] }) }); ack.closest('.card').remove(); toast('Dismissed'); }

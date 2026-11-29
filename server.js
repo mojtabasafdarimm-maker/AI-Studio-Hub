@@ -30,7 +30,7 @@ import {
 } from './hub-router.mjs';
 import { applyPromptModelOverride, resumePendingOverrides } from './hub-model-override.mjs';
 import { isAllowed, isPublicPath, isRemoteRequest, issuePairCode, pairAttemptAllowed, redeemPairCode, renderPairPage } from './hub-auth.mjs';
-import { startWatchdog, getWatchdogStatus, getAttention, acknowledgeAttention, getDashboard, retryBotThread, runWatchdogOnce } from './hub-watchdog.mjs';
+import { startWatchdog, getWatchdogStatus, getAttention, acknowledgeAttention, getDashboard, retryBotThread, runWatchdogOnce, setBotMode } from './hub-watchdog.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1530,6 +1530,13 @@ const server = http.createServer(async (req, res) => {
       } catch (e) {
         return sendJson(res, 502, { ok: false, error: e.message });
       }
+    }
+    if (pathname === '/api/hub/bot-mode' && req.method === 'POST') {
+      const raw = (await readBody(req)).toString('utf8');
+      const body = raw ? JSON.parse(raw) : {};
+      if (!body.botId || !body.mode) return sendJson(res, 400, { ok: false, error: 'botId and mode are required' });
+      try { return sendJson(res, 200, await setBotMode(String(body.botId), String(body.mode))); }
+      catch (e) { return sendJson(res, 502, { ok: false, error: e.message }); }
     }
     if (pathname === '/api/hub/retry' && req.method === 'POST') {
       const raw = (await readBody(req)).toString('utf8');
