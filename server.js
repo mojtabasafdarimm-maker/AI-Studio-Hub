@@ -3,6 +3,7 @@ import http from 'node:http';
 import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
@@ -110,6 +111,7 @@ function ensureOmbConfig() {
 // 1b. Auto-Authentication / Pairing Bypass (Master Session Token)
 // ---------------------------------------------------------------------------
 let masterTokenCache = null;
+const botsMetaCache = { data: null, at: 0, inFlight: null };
 function getMasterToken() {
   if (masterTokenCache) return masterTokenCache;
   const tokenFile = path.join(OMB_DIR, 'master-token.txt');
@@ -1607,6 +1609,56 @@ const server = http.createServer(async (req, res) => {
     }
 
     // 2d. AI Auto-Router Status, Toggle & On-Demand Routing
+    if (pathname === '/api/hub/bots-meta' && req.method === 'GET') {
+      const now = Date.now();
+      if (botsMetaCache.data && now - botsMetaCache.at < 2500) {
+        return sendJson(res, 200, botsMetaCache.data);
+      }
+      if (!botsMetaCache.inFlight) {
+        const authHeaders = masterToken ? { Authorization: `Bearer ${masterToken}` } : {};
+        botsMetaCache.inFlight = fetch(`http://127.0.0.1:${OMB_PORT}/api/bots`, {
+          headers: authHeaders,
+          signal: AbortSignal.timeout(10000)
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            const list = Array.isArray(d) ? d : (Array.isArray(d?.bots) ? d.bots : []);
+            const slim = {
+              ok: true,
+              bots: list.map((b) => ({
+                id: b.id,
+                name: b.name,
+                title: b.title,
+                threadId: b.threadId,
+                mainThreadId: b.mainThreadId,
+                modelSelection: b.modelSelection || null,
+                tasks: Array.isArray(b.tasks)
+                  ? b.tasks.map((t) => ({
+                      id: t.id,
+                      threadId: t.threadId,
+                      runningModel: t.runningModel || null,
+                      lastContextModel: t.lastContextModel || null,
+                      modelSelection: t.modelSelection || null
+                    }))
+                  : []
+              }))
+            };
+            botsMetaCache.data = slim;
+            botsMetaCache.at = Date.now();
+            return slim;
+          })
+          .finally(() => {
+            botsMetaCache.inFlight = null;
+          });
+      }
+      try {
+        const slim = await botsMetaCache.inFlight;
+        return sendJson(res, 200, slim);
+      } catch (e) {
+        return sendJson(res, 502, { ok: false, error: e.message, bots: botsMetaCache.data?.bots || [] });
+      }
+    }
+
     if (pathname === '/api/hub/router' && req.method === 'GET') {
       const state = loadRouterState();
       return sendJson(res, 200, { ok: true, enabled: state.enabled, recentRoutes: state.recentRoutes, policy: loadPolicy() });
@@ -1767,8 +1819,12 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    const wantsRootHtml = pathname === '/' || pathname === '/index.html';
+    const clientAcceptsGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
     const proxyHeaders = { ...req.headers };
-    delete proxyHeaders['accept-encoding']; // avoid gzip so we can cleanly inject <script> into HTML
+    if (wantsRootHtml) {
+      delete proxyHeaders['accept-encoding']; // avoid gzip so we can cleanly inject <script> into HTML
+    }
     if (bufferedMsgBody !== null) {
       proxyHeaders['content-length'] = String(bufferedMsgBody.length);
       delete proxyHeaders['transfer-encoding'];
@@ -1898,8 +1954,21 @@ const server = http.createServer(async (req, res) => {
             res.end(html);
           });
         } else {
-          res.writeHead(proxyRes.statusCode || 200, outHeaders);
-          proxyRes.pipe(res);
+          const alreadyEncoded = Boolean(outHeaders['content-encoding']);
+          const compressible = /application\/json|javascript|text\/css|text\/plain|text\/html|image\/svg\+xml/i.test(ct);
+          const clen = Number(outHeaders['content-length'] || 0);
+          const shouldGzip = clientAcceptsGzip && !alreadyEncoded && compressible && (clen === 0 || clen > 1024);
+          if (shouldGzip) {
+            outHeaders['content-encoding'] = 'gzip';
+            outHeaders['vary'] = outHeaders['vary'] ? `${outHeaders['vary']}, Accept-Encoding` : 'Accept-Encoding';
+            delete outHeaders['content-length'];
+            res.writeHead(proxyRes.statusCode || 200, outHeaders);
+            const gz = zlib.createGzip({ level: 4 });
+            proxyRes.pipe(gz).pipe(res);
+          } else {
+            res.writeHead(proxyRes.statusCode || 200, outHeaders);
+            proxyRes.pipe(res);
+          }
         }
       }
     );

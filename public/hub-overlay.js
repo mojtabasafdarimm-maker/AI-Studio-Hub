@@ -27,6 +27,7 @@
       this._seq = null;
       this._timer = null;
       this._inFlight = false;
+      this._consecutiveFailures = 0;
       activeEventSources.add(this);
       this._start();
     }
@@ -35,12 +36,19 @@
       if (this._closed || this._inFlight) return;
       if (document.hidden) return;
       this._inFlight = true;
+      const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+      const abortTimer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch {} }, 8000) : null;
       try {
         const q = this._seq === null ? '' : `?since=${this._seq}`;
-        const res = await origFetch(`/api/hub/events-poll${q}`, { cache: 'no-store' });
+        const res = await origFetch(`/api/hub/events-poll${q}`, {
+          cache: 'no-store',
+          credentials: 'include',
+          ...(ctrl ? { signal: ctrl.signal } : {})
+        });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const payload = await res.json();
         if (this._closed) return;
+        this._consecutiveFailures = 0;
 
         if (this.readyState === 0) {
           this.readyState = 1; // OPEN
@@ -78,17 +86,20 @@
           this.onmessage({ data: '{"kind":"ping"}', lastEventId: '' });
         }
       } catch {
-        if (!this._closed && typeof this.onerror === 'function') {
+        this._consecutiveFailures += 1;
+        // Tolerate brief mobile hiccups (1-2 failed polls) before triggering OpenMausBot's "Reconnecting..." UI
+        if (this._consecutiveFailures >= 3 && !this._closed && typeof this.onerror === 'function') {
           this.onerror(new Event('error'));
         }
       } finally {
+        if (abortTimer) clearTimeout(abortTimer);
         this._inFlight = false;
       }
     }
 
     _start() {
       setTimeout(() => this._poll(), 5);
-      this._timer = setInterval(() => this._poll(), 800);
+      this._timer = setInterval(() => this._poll(), 1200);
     }
 
     close() {
@@ -1551,7 +1562,7 @@
     lastBotsFetchAt = Date.now();
     botsFetchInFlight = (async () => {
       try {
-        const r = await fetch('/api/bots');
+        const r = await fetch('/api/hub/bots-meta', { credentials: 'include' });
         if (r.ok) {
           const d = await r.json();
           const list = Array.isArray(d) ? d : (Array.isArray(d?.bots) ? d.bots : null);

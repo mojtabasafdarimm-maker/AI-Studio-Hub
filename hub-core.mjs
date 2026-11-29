@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
@@ -120,49 +120,89 @@ export function findAgyBin() {
 let agyCache = { at: 0, value: null };
 let codexCache = { at: 0, value: null };
 let cachedAgyHubInfo = null;
+let agyDiscoverInFlight = null;
+let agyDiscoverLastFailAt = 0;
+
+function execFileAsync(file, args, timeoutMs = 4500) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const child = execFile(file, args, { encoding: 'utf8', windowsHide: true, maxBuffer: 2 * 1024 * 1024 }, (err, stdout) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(err ? '' : String(stdout || ''));
+    });
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        if (child.pid) {
+          spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+        } else {
+          child.kill('SIGKILL');
+        }
+      } catch {}
+      resolve('');
+    }, timeoutMs);
+  });
+}
 
 async function discoverAgyHubProcess() {
-  try {
-    const cmd = `Get-CimInstance Win32_Process -Filter "Name='language_server_windows_x64.exe'" | Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress`;
-    const out = execFileSync('powershell.exe', ['-NoProfile', '-Command', cmd], { encoding: 'utf8', timeout: 5000, windowsHide: true });
-    if (!out || !out.trim()) return null;
-    const raw = JSON.parse(out);
-    const procs = Array.isArray(raw) ? raw : [raw];
-    for (const p of procs) {
-      const cl = String(p.CommandLine || '');
-      const tokM = cl.match(/--csrf_token[=\s]+"?([a-f0-9-]+)"?/i);
-      const portM = cl.match(/--extension_server_port[=\s]+(\d+)/i) || cl.match(/--server_port[=\s]+(\d+)/i);
-      if (tokM && p.ProcessId) {
-        // Probe listening ports of this PID
-        const pOut = execFileSync('powershell.exe', [
-          '-NoProfile', '-Command',
-          `(Get-NetTCPConnection -OwningProcess ${p.ProcessId} -State Listen -ErrorAction SilentlyContinue).LocalPort | ConvertTo-Json -Compress`
-        ], { encoding: 'utf8', timeout: 4000, windowsHide: true });
-        const portsRaw = pOut.trim() ? JSON.parse(pOut) : [];
-        const ports = Array.isArray(portsRaw) ? portsRaw : [portsRaw];
-        for (const port of ports) {
-          if (!port) continue;
-          try {
-            const r = await fetch(`http://127.0.0.1:${port}/exa.language_server_pb.LanguageServerService/GetUserStatus`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': tokM[1] },
-              body: JSON.stringify({ metadata: { ideName: 'antigravity', extensionName: 'antigravity', locale: 'en' } }),
-              signal: AbortSignal.timeout(2000)
-            });
-            if (r.ok) {
-              cachedAgyHubInfo = { port, csrfToken: tokM[1] };
-              return cachedAgyHubInfo;
-            }
-          } catch {}
-        }
-        if (portM) {
-          cachedAgyHubInfo = { port: Number(portM[1]), csrfToken: tokM[1] };
-          return cachedAgyHubInfo;
+  if (Date.now() - agyDiscoverLastFailAt < 60000) return null;
+  if (agyDiscoverInFlight) return agyDiscoverInFlight;
+  agyDiscoverInFlight = (async () => {
+    try {
+      const cmd = `Get-CimInstance Win32_Process -Filter "Name='language_server_windows_x64.exe'" | Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress`;
+      const out = await execFileAsync('powershell.exe', ['-NoProfile', '-Command', cmd], 4500);
+      if (!out || !out.trim()) {
+        agyDiscoverLastFailAt = Date.now();
+        return null;
+      }
+      const raw = JSON.parse(out);
+      const procs = Array.isArray(raw) ? raw : [raw];
+      for (const p of procs) {
+        const cl = String(p.CommandLine || '');
+        const tokM = cl.match(/--csrf_token[=\s]+"?([a-f0-9-]+)"?/i);
+        const portM = cl.match(/--extension_server_port[=\s]+(\d+)/i) || cl.match(/--server_port[=\s]+(\d+)/i);
+        if (tokM && p.ProcessId) {
+          const pOut = await execFileAsync('powershell.exe', [
+            '-NoProfile', '-Command',
+            `(Get-NetTCPConnection -OwningProcess ${p.ProcessId} -State Listen -ErrorAction SilentlyContinue).LocalPort | ConvertTo-Json -Compress`
+          ], 3500);
+          const portsRaw = pOut.trim() ? JSON.parse(pOut) : [];
+          const ports = Array.isArray(portsRaw) ? portsRaw : [portsRaw];
+          for (const port of ports) {
+            if (!port) continue;
+            try {
+              const r = await fetch(`http://127.0.0.1:${port}/exa.language_server_pb.LanguageServerService/GetUserStatus`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': tokM[1] },
+                body: JSON.stringify({ metadata: { ideName: 'antigravity', extensionName: 'antigravity', locale: 'en' } }),
+                signal: AbortSignal.timeout(2000)
+              });
+              if (r.ok) {
+                cachedAgyHubInfo = { port, csrfToken: tokM[1] };
+                return cachedAgyHubInfo;
+              }
+            } catch {}
+          }
+          if (portM) {
+            cachedAgyHubInfo = { port: Number(portM[1]), csrfToken: tokM[1] };
+            return cachedAgyHubInfo;
+          }
         }
       }
+      agyDiscoverLastFailAt = Date.now();
+    } catch {
+      agyDiscoverLastFailAt = Date.now();
     }
-  } catch {}
-  return null;
+    return null;
+  })();
+  try {
+    return await agyDiscoverInFlight;
+  } finally {
+    agyDiscoverInFlight = null;
+  }
 }
 
 export async function getAgyQuotaStatus(force = false) {
