@@ -40,6 +40,10 @@ h2{font-size:13px;font-weight:650;text-transform:uppercase;letter-spacing:.04em;
 #toast{position:fixed;left:50%;bottom:calc(16px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:10px;font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw}
 #toast.on{opacity:1}
 .loading{opacity:.55;transition:opacity .2s}
+.jump{display:flex;gap:8px;flex-wrap:wrap;padding:8px 16px;background:var(--bg);border-bottom:1px solid var(--line)}
+.jump a{font-size:13px;color:var(--accent);text-decoration:none;border:1px solid var(--line);border-radius:999px;padding:4px 12px}
+.more{font:inherit;font-size:13px;color:var(--accent);background:none;border:1px dashed var(--line);border-radius:12px;min-height:40px;cursor:pointer}
+section{scroll-margin-top:70px}
 </style>
 </head>
 <body>
@@ -48,6 +52,7 @@ h2{font-size:13px;font-weight:650;text-transform:uppercase;letter-spacing:.04em;
   <button id="refresh" type="button" aria-label="Refresh">↻ Refresh</button>
   <a href="/">Open app</a>
 </header>
+<nav class="jump" aria-label="Jump to"><a href="#h-bots">Bots · Auto/Fixed</a><a href="#h-att">Needs you</a><a href="#h-acc">Accounts</a></nav>
 <main id="main" aria-live="polite">
   <div class="empty" id="status">Loading…</div>
 </main>
@@ -77,11 +82,14 @@ h2{font-size:13px;font-weight:650;text-transform:uppercase;letter-spacing:.04em;
     return j;
   }
 
+  let showAll = false, last = null;
   function render(d) {
+    last = d;
     const botName = new Map(d.bots.map((b) => [b.id, b.name]));
     const items = d.attention.items || [];
+    const shown = showAll ? items : items.slice(0, 3);
     const att = items.length
-      ? items.map((i) => `
+      ? shown.map((i) => `
         <div class="card" data-key="${esc(i.key)}">
           <div class="row"><span class="pill ${esc(i.severity)}">${i.severity === 'urgent' ? 'Urgent' : i.severity === 'normal' ? 'Needs a look' : 'FYI'}</span><span class="muted">${esc(ago(i.lastSeen))}</span></div>
           <div class="t">${esc(i.title)}</div>
@@ -91,7 +99,7 @@ h2{font-size:13px;font-weight:650;text-transform:uppercase;letter-spacing:.04em;
             ${i.botId && i.threadId && /stuck|failed|run-failed/.test(i.kind) ? `<button type="button" data-retry="${esc(i.botId)}" data-thread="${esc(i.threadId)}">Retry</button>` : ''}
             <button type="button" data-ack="${esc(i.key)}">Dismiss</button>
           </div>
-        </div>`).join('')
+        </div>`).join('') + (items.length > 3 ? `<button type="button" class="more" id="toggleAll">${showAll ? 'Show fewer' : 'Show all ' + items.length}</button>` : '')
       : '<div class="card empty">Nothing needs you right now. ✓</div>';
 
     const accts = (d.accounts || []).map((a) => `
@@ -121,8 +129,8 @@ h2{font-size:13px;font-weight:650;text-transform:uppercase;letter-spacing:.04em;
     document.title = urgent ? `(${urgent}) Hub Dashboard` : 'Hub Dashboard';
     $('#main').innerHTML = `
       <section aria-labelledby="h-att"><h2 id="h-att">Needs you (${items.length})</h2><div class="att">${att}</div></section>
+      <section aria-labelledby="h-bots"><h2 id="h-bots">Bots</h2><p class="muted" style="margin:4px 0 8px">Auto: may move to a fresher account when quota runs low. Fixed: stays on its model. Tap the button on a card to switch.</p><div class="bots">${bots}</div></section>
       <section aria-labelledby="h-acc"><h2 id="h-acc">Accounts</h2><div class="accts">${accts}</div></section>
-      <section aria-labelledby="h-bots"><h2 id="h-bots">Bots</h2><div class="bots">${bots}</div></section>
       <p class="muted">Updated ${esc(new Date(d.at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }))}${d.attention.lastRun?.at ? ` · watchdog checked ${esc(ago(Date.parse(d.attention.lastRun.at)))}` : ''}. Quota moves happen automatically and reverse when the account recovers.</p>`;
   }
 
@@ -141,6 +149,7 @@ h2{font-size:13px;font-weight:650;text-transform:uppercase;letter-spacing:.04em;
     const ack = ev.target.closest('[data-ack]');
     const retry = ev.target.closest('[data-retry]');
     const mode = ev.target.closest('[data-mode]');
+    if (ev.target.closest('#toggleAll')) { showAll = !showAll; render(last); return; }
     if (mode) {
       mode.disabled = true;
       try { await api('/api/hub/bot-mode', { method: 'POST', body: JSON.stringify({ botId: mode.dataset.mode, mode: mode.dataset.to }) }); toast('Set to ' + mode.dataset.to); load(); }
