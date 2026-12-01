@@ -13,7 +13,14 @@
   const origFetch = window.fetch.bind(window);
   const NativeEventSource = window.EventSource;
   const activeEventSources = new Set();
-  let lastFetchedBotId = null;
+  const modules = document.createElement('script');
+  modules.type = 'importmap';
+  const chatModule = '/assets/App-CZ0Jr5zI.js';
+  modules.textContent = JSON.stringify({ imports: {
+    [chatModule]: chatModule + '?hub-layout-2',
+    [chatModule + '?mobilebrowser-20261124e']: chatModule + '?hub-layout-2'
+  } });
+  document.head.append(modules);
   let onLiveBotEvent = null;
 
   class HubPolledEventSource {
@@ -176,8 +183,6 @@
     const url = String(args[0] || '');
     const opts = args[1] || {};
     const method = String(opts.method || 'GET').toUpperCase();
-    const mBot = url.match(/\/api\/bots\/([0-9a-f-]{8,})\b/i);
-    if (mBot) lastFetchedBotId = mBot[1];
     const p = origFetch.apply(this, args);
     if (
       (method === 'POST' && (url.includes('/messages') || url.includes('/tasks') || url.includes('/turns'))) ||
@@ -216,156 +221,25 @@
 
     const style = document.createElement('style');
   style.textContent = `
-    #ash-pill {
-      position: fixed;
-      bottom: 24px;
-      left: 20px;
-      z-index: 9998;
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      padding: 4px 6px;
-      border-radius: 999px;
-      border: 1px solid rgba(148, 163, 184, 0.28);
-      background: rgba(17, 24, 39, 0.90);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
-      color: #f8fafc;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: grab;
-      user-select: none;
-      -webkit-user-select: none;
-      touch-action: none;
-      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
-      transition: box-shadow 0.15s, background 0.15s;
+    #ash-pill, #ash-shortcuts {
+      display:flex; align-items:center; flex-wrap:wrap; gap:2px; color:var(--color-ink-secondary, inherit);
     }
-    .ash-pill-seg {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      padding: 4px 9px;
-      border-radius: 999px;
-      border: none;
-      background: transparent;
-      color: #f8fafc;
-      font: inherit;
-      cursor: pointer;
-      transition: background 0.15s;
-    }
-    .ash-pill-seg:hover {
-      background: rgba(139, 92, 246, 0.28);
-    }
-    .ash-pill-seg.allowances {
-      background: rgba(99, 102, 241, 0.22);
-      color: #c7d2fe;
-    }
-    .ash-pill-seg.allowances:hover {
-      background: rgba(99, 102, 241, 0.42);
-      color: #fff;
-    }
-    .ash-pill-seg.go {
-      background: rgba(16, 185, 129, 0.24);
-      color: #6ee7b7;
-      font-weight: 700;
-      touch-action: manipulation;
-      -webkit-tap-highlight-color: transparent;
-    }
-    .ash-pill-seg.go:hover {
-      background: rgba(16, 185, 129, 0.42);
-      color: #ffffff;
-    }
-    .ash-pill-seg.go.sent {
-      background: rgba(16, 185, 129, 0.55);
-      color: #ffffff;
-    }
-    .ash-pill-seg.go.warn {
-      background: rgba(245, 158, 11, 0.30);
-      color: #fde68a;
-    }
-    .ash-pill-seg.go:disabled {
-      opacity: 0.65;
-      cursor: default;
-    }
-    .ash-pill-seg.next {
-      background: rgba(139, 92, 246, 0.24);
-      color: #ddd6fe;
-      font-weight: 700;
-      touch-action: manipulation;
-      -webkit-tap-highlight-color: transparent;
-    }
-    .ash-pill-seg.next:hover {
-      background: rgba(139, 92, 246, 0.44);
-      color: #ffffff;
-    }
-    .ash-pill-seg.next.sent {
-      background: rgba(16, 185, 129, 0.55);
-      color: #ffffff;
-    }
-    .ash-pill-seg.next.warn {
-      background: rgba(245, 158, 11, 0.30);
-      color: #fde68a;
-    }
-    .ash-pill-seg.next:disabled {
-      opacity: 0.65;
-      cursor: default;
-    }
-    .ash-allow-short {
-      display: none;
-    }
-    .ash-pill-seg.auto {
-      background: rgba(100, 116, 139, 0.22);
-      color: #cbd5e1;
-      font-weight: 700;
-      touch-action: manipulation;
-      -webkit-tap-highlight-color: transparent;
-    }
-    .ash-pill-seg.auto.on {
-      background: rgba(14, 165, 233, 0.26);
-      color: #7dd3fc;
-    }
-    .ash-pill-seg.auto:hover {
-      background: rgba(14, 165, 233, 0.38);
-      color: #ffffff;
-    }
-    #ash-auto-dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: #64748b;
-      display: inline-block;
-    }
-    .ash-pill-seg.auto.on #ash-auto-dot {
-      background: #38bdf8;
-      box-shadow: 0 0 6px #38bdf8;
-    }
-    .ash-pill-div {
-      width: 1px;
-      height: 14px;
-      background: rgba(148, 163, 184, 0.25);
-    }
-    #ash-allow-dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: #10b981;
-      display: inline-block;
-    }
-    #ash-pill:active {
-      cursor: grabbing;
-    }
-    #ash-pill:hover {
-      background: rgba(30, 41, 59, 0.96);
-      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
-    }
-    #ash-pill-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: #f59e0b;
-      display: none;
-    }
+    #ash-pill {padding:4px 0;border-top:1px solid var(--color-hairline,currentColor)}
+    #ash-shortcuts {justify-content:flex-end; position:relative; padding:0 4px}
+    .ash-pill-seg {border:0;background:transparent;color:inherit;font:inherit;font-size:12px;
+      line-height:1.3;border-radius:6px;cursor:pointer;padding:6px 8px}
+    .ash-pill-seg:hover,.ash-pill-seg:focus-visible {background:var(--color-inset,rgba(128,128,128,.12))}
+    .ash-pill-seg:disabled {opacity:.6}
+    ash-turn-model {display:block;text-align:center;color:var(--color-ink-secondary);font-size:12px;
+      line-height:1.4;padding:0 12px 4px;overflow-wrap:anywhere}
+    ash-turn-model:empty {display:none}
+    @media(max-width:768px){.ash-pill-seg {min-height:34px}}
+    .ash-allowances { width:100%; border-collapse:collapse; font-size:13px; }
+    .ash-allowances th, .ash-allowances td { padding:10px 6px; border-bottom:1px solid rgba(148,163,184,.22); }
+    .ash-allowances th { text-align:left; }
+    .ash-allowances td, .ash-allowances thead th:not(:first-child) { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+    .ash-allowances tbody th { overflow-wrap:anywhere; }
+    .ash-allowances .ash-reset { font-size:10.5px; color:#94a3b8; font-weight:400; line-height:1.3; margin-top:2px; }
     #ash-backdrop {
       position: fixed;
       inset: 0;
@@ -692,78 +566,6 @@
       user-select: none;
       -webkit-user-select: none;
     }
-    @media (max-width: 520px) {
-      #ash-pill {
-        gap: 2px;
-        padding: 3px 5px;
-        font-size: 11px;
-      }
-      .ash-pill-seg {
-        padding: 4px 6px;
-        gap: 4px;
-      }
-      .ash-allow-full {
-        display: none;
-      }
-      .ash-allow-short {
-        display: inline;
-      }
-    }
-    @media (max-width: 768px) {
-      body:has([data-browser-surface]) #ash-pill,
-      body:has([data-browser-surface]) #ash-running-model-note {
-        display: none !important;
-      }
-    }
-    #ash-running-model-note {
-      position: fixed;
-      z-index: 35;
-      display: none;
-      align-items: center;
-      gap: 5px;
-      padding: 2px 9px;
-      border-radius: 9999px;
-      background: rgba(15, 23, 42, 0.84);
-      backdrop-filter: blur(10px);
-      -webkit-backdrop-filter: blur(10px);
-      border: 1px solid rgba(148, 163, 184, 0.28);
-      color: #e2e8f0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 10.5px;
-      line-height: 1.3;
-      font-weight: 500;
-      opacity: 0.9;
-      pointer-events: none;
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
-      transform: translateX(-50%);
-      white-space: nowrap;
-      max-width: calc(100vw - 24px);
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    #ash-running-model-note.running {
-      border-color: rgba(56, 189, 248, 0.50);
-      background: rgba(15, 23, 42, 0.92);
-      opacity: 1;
-    }
-    #ash-running-model-note .ash-rm-dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: #10b981;
-      box-shadow: none;
-      animation: none;
-      flex-shrink: 0;
-    }
-    #ash-running-model-note.running .ash-rm-dot {
-      background: #38bdf8;
-      box-shadow: 0 0 6px #38bdf8;
-      animation: ash-pulse 1.4s ease-in-out infinite;
-    }
-    @keyframes ash-pulse {
-      0%, 100% { opacity: 1; transform: scale(1); }
-      50% { opacity: 0.45; transform: scale(0.8); }
-    }
     #ash-chief-status {
       width: calc(100% - 28px);
       max-width: 320px;
@@ -859,20 +661,20 @@
 
   const pill = document.createElement('div');
   pill.id = 'ash-pill';
-  pill.title = 'Drag to move · Click Hub, Allowances, Go, Next, or Auto';
-  pill.innerHTML = `
-    <button type="button" id="ash-btn-hub" class="ash-pill-seg" title="Open AI Studio Hub"><span>⚡ Hub</span><span id="ash-pill-dot"></span></button>
-    <span class="ash-pill-div"></span>
-    <button type="button" id="ash-btn-allowances" class="ash-pill-seg allowances" title="View Model Allowances & Reset Times Across All Accounts"><span id="ash-allow-dot"></span><span>📊 <span class="ash-allow-full">Allowances</span><span class="ash-allow-short">Quota</span></span></button>
-    <span class="ash-pill-div"></span>
-    <button type="button" id="ash-btn-go" class="ash-pill-seg go" title="Send &quot;Go&quot; in the current chat"><span>▶ Go</span></button>
-    <span class="ash-pill-div"></span>
-    <button type="button" id="ash-btn-next" class="ash-pill-seg next" title="Send &quot;So what is the next step?&quot; in the current chat"><span>⏭ Next</span></button>
-    <span class="ash-pill-div"></span>
-    <button type="button" id="ash-btn-auto" class="ash-pill-seg auto" title="Toggle AI Auto-Routing (Model & Account Optimizer)"><span id="ash-auto-dot"></span><span>🤖 Auto</span></button>
-  `;
-  document.body.appendChild(pill);
-
+  pill.setAttribute('aria-label','Hub tools');
+  pill.setAttribute('role','navigation');
+  pill.innerHTML = '<button type="button" class="ash-pill-seg" id="ash-btn-hub">Hub</button><button type="button" class="ash-pill-seg" id="ash-btn-allowances">Allowances</button><button type="button" class="ash-pill-seg" id="ash-btn-auto">Auto</button>';
+  const shortcuts = document.createElement('div');
+  shortcuts.id = 'ash-shortcuts';
+  shortcuts.innerHTML = '<button type="button" class="ash-pill-seg" id="ash-btn-go" title="Send Go">Go</button><button type="button" class="ash-pill-seg" id="ash-btn-next" title="Ask for the next step">Next</button>';
+  function mountControls(){
+    const visible = selector => [...document.querySelectorAll(selector)].find(el=>el.getClientRects().length && el.offsetWidth);
+    const footer = visible('[data-sidebar-footer]') || visible('[data-sidebar-phone-bar]') || visible('[data-sidebar-rail-footer]') || visible('aside[data-sidebar]');
+    if(footer && pill.parentElement !== footer){ footer.prepend(pill); syncAutoBtn(); }
+    const composer = findVisibleComposer()?.ta.closest('[data-look="composer"]');
+    if(composer && composer.nextElementSibling !== shortcuts) composer.after(shortcuts);
+    if(!composer) shortcuts.remove();
+  }
   const backdrop = document.createElement('div');
   backdrop.id = 'ash-backdrop';
   backdrop.innerHTML = `
@@ -927,7 +729,8 @@
     const autoBtn = document.getElementById('ash-btn-auto');
     if (!autoBtn) return;
     const on = routerState ? !!routerState.enabled : true;
-    autoBtn.classList.toggle('on', on);
+    autoBtn.setAttribute('aria-pressed', String(on));
+    autoBtn.textContent = on ? 'Auto on' : 'Auto off';
     autoBtn.title = on ? 'AI Auto-Router: ON (click to pause)' : 'AI Auto-Router: OFF (click to enable)';
   }
 
@@ -970,6 +773,20 @@
       const res = await fetch('/api/hub/state' + (force ? '?force=1' : ''));
       if (!res.ok) return;
       hubState = await res.json();
+      // Also works while the running Hub still has the previous server code loaded.
+      if (activeTab === 'quotas' && hubState.allowances && !hubState.allowances.includesPlanAccounts) {
+        const instances = await fetch('/api/instances', { signal: AbortSignal.timeout(5000) })
+          .then(response => response.ok ? response.json() : null).catch(() => null);
+        const accounts = hubState.allowances.accounts || [];
+        const listed = new Set(accounts.map(account => account.instanceId));
+        for (const instance of instances?.instances || []) {
+          if (instance.snapshot?.chatgptPlan && instance.snapshot.authenticated &&
+              instance.enabled !== false && !listed.has(instance.instanceId)) {
+            accounts.push({ instanceId: instance.instanceId, displayName: instance.displayName });
+          }
+        }
+        hubState.allowances.accounts = accounts;
+      }
       const dot = document.getElementById('ash-pill-dot');
       if (dot) {
         dot.style.display = (hubState?.radar?.stalledTasks?.length || 0) > 0 ? 'inline-block' : 'none';
@@ -1105,146 +922,27 @@
     }
 
     if (activeTab === 'quotas') {
-      const al = hubState.allowances;
-      const barColor = (pct) => pct <= 15 ? '#ef4444' : pct <= 35 ? '#f59e0b' : '#10b981';
-      const statusBadge = (acct, idx) => {
-        if (idx === 0 && acct.statusTag !== 'conserve' && acct.statusTag !== 'critical') {
-          return '<span class="ash-badge" style="background:rgba(16,185,129,0.22); color:#6ee7b7;">★ Best Right Now</span>';
-        }
-        if (acct.statusTag === 'use-soon') return '<span class="ash-badge" style="background:rgba(56,189,248,0.22); color:#7dd3fc;">⏳ Use Before Reset</span>';
-        if (acct.statusTag === 'conserve') return '<span class="ash-badge" style="background:rgba(245,158,11,0.22); color:#fcd34d;">⚠️ Low Weekly — Conserve</span>';
-        if (acct.statusTag === 'critical') return '<span class="ash-badge" style="background:rgba(239,68,68,0.22); color:#fca5a5;">🔴 Nearly Exhausted</span>';
-        return '<span class="ash-badge" style="background:rgba(16,185,129,0.16); color:#6ee7b7;">✓ Plenty Left</span>';
+      const accounts = hubState.allowances?.accounts || [];
+      window.__ashLastQuota = window.__ashLastQuota || {};
+      const cell = (account, key) => {
+        const cache = window.__ashLastQuota;
+        let w = account[key];
+        let stale = false;
+        const ck = account.instanceId + ':' + key;
+        if (Number.isFinite(w?.remainingPercent)) cache[ck] = { w, at: Date.now() };
+        else if (cache[ck] && (!cache[ck].w.resetsAt || Date.parse(cache[ck].w.resetsAt) > Date.now())) { w = cache[ck].w; stale = true; }
+        if (!Number.isFinite(w?.remainingPercent)) return '<span aria-label="Not reported">—</span>';
+        const pct = Math.round(w.remainingPercent * 10) / 10 + '%' + (stale ? '*' : '');
+        const reset = w.resetsAtEastern
+          ? '<div class="ash-reset">' + esc(w.resetsAtEastern.replace(/ ET$/, '')) + ' ET' + (w.resetsInHuman ? '<br>in ' + esc(w.resetsInHuman) : '') + '</div>'
+          : '';
+        return pct + reset;
       };
-
-      const renderWindowRow = (label, win) => {
-        if (!win || typeof win.remainingPercent !== 'number') return '';
-        const pct = Math.max(0, Math.min(100, Math.round(win.remainingPercent)));
-        const resetTxt = win.resetsInHuman
-          ? `resets in ${win.resetsInHuman}${win.resetsAtEastern ? ` (${win.resetsAtEastern})` : ''}`
-          : (pct >= 99.5 ? 'full / ready' : '');
-        return `
-          <div style="margin-top:5px;">
-            <div style="font-size:11.5px; display:flex; justify-content:space-between; align-items:baseline; gap:6px;">
-              <span style="color:#e2e8f0; font-weight:600;">${esc(label)}</span>
-              <span style="color:#cbd5e1; font-weight:700;">${pct}% left</span>
-            </div>
-            <div class="ash-bar-bg" style="margin-top:3px;"><div class="ash-bar-fill" style="width:${pct}%; background:${barColor(pct)};"></div></div>
-            ${resetTxt ? `<div style="font-size:10.5px; color:#94a3b8; margin-top:2px;">↻ ${esc(resetTxt)}</div>` : ''}
-          </div>
-        `;
-      };
-
-      if (al && Array.isArray(al.accounts) && al.accounts.length > 0) {
-        const adv = al.routingAdvice || {};
-        const updatedLabel = al.fetchedAt ? new Date(al.fetchedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
-
-        body.innerHTML = `
-          <div class="ash-card" style="border-color:rgba(139,92,246,0.35); background:rgba(76,29,149,0.18);">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-              <div style="font-size:12px; font-weight:800; color:#c4b5fd;">🧠 Smart Account Routing</div>
-              <button id="ash-allow-refresh" class="ash-btn" style="padding:3px 9px; font-size:11px;" ${allowancesRefreshing ? 'disabled' : ''}>${allowancesRefreshing ? 'Refreshing...' : '↻ Live Refresh'}</button>
-            </div>
-            <div style="font-size:12px; color:#e2e8f0; line-height:1.45;">${esc(adv.summary || 'All accounts loaded.')}</div>
-            ${updatedLabel ? `<div style="font-size:10.5px; color:#94a3b8;">Updated ${esc(updatedLabel)} · Shared with khadang & all bots via MCP</div>` : ''}
-          </div>
-
-          ${al.accounts.map((acct, idx) => `
-            <div class="ash-card">
-              <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:6px; flex-wrap:wrap;">
-                <div>
-                  <div style="font-weight:800; font-size:13px; color:#f8fafc;">
-                    ${acct.driver === 'codex' ? '🟢' : '🌌'} ${esc(acct.displayName)}
-                    ${acct.plan ? `<span class="ash-badge" style="margin-left:4px;">${esc(acct.plan)}</span>` : ''}
-                  </div>
-                  ${acct.email ? `<div style="font-size:11px; color:#94a3b8; margin-top:1px;">${esc(acct.email)}</div>` : ''}
-                </div>
-                ${statusBadge(acct, idx)}
-              </div>
-
-              ${acct.assignedBots?.length ? `
-                <div style="display:flex; flex-wrap:wrap; gap:4px; margin-top:2px;">
-                  ${acct.assignedBots.map((b) => `<span class="ash-badge" style="font-size:10px; background:rgba(51,65,85,0.8); color:#cbd5e1;">🤖 ${esc(b.name)}</span>`).join('')}
-                </div>
-              ` : '<div style="font-size:10.5px; color:#64748b;">No bots assigned yet — ready to use!</div>'}
-
-              <div style="margin-top:4px;">
-                ${acct.driver === 'antigravity' && acct.geminiSharedModels?.length ? `
-                  <div style="font-size:10.5px; color:#a5b4fc; margin-bottom:2px;">
-                    <b>Gemini Pool:</b> ${esc(acct.geminiSharedModels.join(' · '))}
-                  </div>
-                ` : ''}
-                ${renderWindowRow(acct.driver === 'codex' ? '5-Hour Window' : 'Gemini · 5-Hour', acct.fiveHour)}
-                ${renderWindowRow(acct.driver === 'codex' ? '7-Day Weekly' : 'Gemini · Weekly', acct.weekly)}
-              </div>
-
-              ${acct.models?.length ? `
-                <div style="margin-top:6px; padding-top:6px; border-top:1px solid rgba(148,163,184,0.14);">
-                  <div style="font-size:10.5px; font-weight:700; color:#94a3b8; text-transform:uppercase; letter-spacing:0.04em; margin-bottom:2px;">Separate Model Pools</div>
-                  ${acct.models.map((m) => `
-                    ${m.modelsIncluded?.length ? `<div style="font-size:10px; color:#94a3b8; margin-top:4px;">Includes: ${esc(m.modelsIncluded.join(' · '))}</div>` : ''}
-                    ${(m.windows || []).map((w) => renderWindowRow(`${m.name} (${w.label})`, w)).join('')}
-                  `).join('')}
-                </div>
-              ` : ''}
-            </div>
-          `).join('')}
-
-          ${al.disconnected?.length ? `
-            <div class="ash-card" style="opacity:0.72;">
-              <div style="font-size:11.5px; font-weight:700; color:#94a3b8;">🔒 Not Signed In (${al.disconnected.length})</div>
-              ${al.disconnected.map((d) => `<div style="font-size:11px; color:#94a3b8;">• <b>${esc(d.displayName)}</b> — ${esc(d.error || 'Sign in via Hub Settings → Engines')}</div>`).join('')}
-            </div>
-          ` : ''}
-        `;
-
-        if (routerState) {
-          const rRoutes = (routerState.recentRoutes || []).slice(0, 5);
-          body.innerHTML += `
-            <div class="ash-card">
-              <div style="display:flex; justify-content:space-between; align-items:center;">
-                <div style="font-weight:700; font-size:12.5px;">🤖 AI Auto-Router</div>
-                <span class="ash-badge" style="color:${routerState.enabled ? '#7dd3fc' : '#94a3b8'};">${routerState.enabled ? 'ON' : 'OFF'}</span>
-              </div>
-              ${rRoutes.length ? rRoutes.map((rt) => `
-                <div style="font-size:11px; color:#cbd5e1; display:flex; justify-content:space-between; gap:6px; border-top:1px solid rgba(148,163,184,0.12); padding-top:4px;">
-                  <span><b>${esc(rt.botName)}</b> → ${esc(rt.account)} / ${esc(rt.modelLabel || rt.model)}</span>
-                  <span style="color:#94a3b8; white-space:nowrap;">${esc(rt.tier)}</span>
-                </div>
-                <div style="font-size:10.5px; color:#94a3b8; margin-top:-3px;">${esc(rt.reason)} (${esc(rt.judge)})</div>
-              `).join('') : '<div style="font-size:11px; color:#94a3b8;">No routed prompts yet. Send a message with Auto ON to see decisions here.</div>'}
-            </div>
-          `;
-        }
-        document.getElementById('ash-allow-refresh')?.addEventListener('click', () => loadHubState(true));
-        return;
-      }
-
-      // Fallback if /api/hub/allowances hasn't returned yet
-      const ap = hubState.autoPilot || {};
-      const agyPools = ap.agy?.pools || [];
-      const cx5 = ap.codex?.fiveHourWindow?.remainingPct ?? 100;
-      const cx7 = ap.codex?.weeklyWindow?.remainingPct ?? 100;
-      body.innerHTML = `
-        <div class="ash-card">
-          <div style="font-size:12px; font-weight:700; color:#c4b5fd;">⚡ Auto-Pilot Recommendation: ${esc((ap.recommendedEngine || 'codex').toUpperCase())}</div>
-          <div style="font-size:12px; color:#cbd5e1;">${esc(ap.reason || '')}</div>
-        </div>
-        <div class="ash-card">
-          <div style="font-weight:700; font-size:13px;">🟢 OpenAI Codex Quota</div>
-          <div style="font-size:12px; display:flex; justify-content:space-between;"><span>5-Hour Window</span><span>${cx5}% left</span></div>
-          <div class="ash-bar-bg"><div class="ash-bar-fill" style="width:${cx5}%; background:${barColor(cx5)};"></div></div>
-          <div style="font-size:12px; display:flex; justify-content:space-between; margin-top:4px;"><span>7-Day Weekly</span><span>${cx7}% left</span></div>
-          <div class="ash-bar-bg"><div class="ash-bar-fill" style="width:${cx7}%; background:${barColor(cx7)};"></div></div>
-        </div>
-        <div class="ash-card">
-          <div style="font-weight:700; font-size:13px;">🌌 Antigravity Pools ${ap.agy?.connected ? '' : '<span class="ash-badge">Cached</span>'}</div>
-          ${agyPools.length === 0 ? '<div style="font-size:12px; color:#94a3b8;">Loading multi-account allowances...</div>' : agyPools.map((p) => `
-            <div style="font-size:12px; display:flex; justify-content:space-between;"><span>${esc(p.family)}</span><span>${p.remainingPct}%</span></div>
-            <div class="ash-bar-bg"><div class="ash-bar-fill" style="width:${p.remainingPct}%; background:${barColor(p.remainingPct)};"></div></div>
-          `).join('')}
-        </div>
-      `;
+      body.innerHTML = accounts.length ? '<table class="ash-allowances" aria-label="Allowance remaining">' +
+        '<thead><tr><th scope="col">Account</th><th scope="col">5-hour left</th><th scope="col">Weekly left</th></tr></thead><tbody>' +
+        accounts.map(account => '<tr><th scope="row">' + esc(account.displayName || account.instanceId) +
+          '</th><td>' + cell(account, 'fiveHour') + '</td><td>' + cell(account, 'weekly') + '</td></tr>').join('') +
+        '</tbody></table>' : '<p>No allowances available.</p>';
       return;
     }
 
@@ -1281,102 +979,10 @@
     }
   }
 
-  // Restore saved position
-  try {
-    const savedPos = localStorage.getItem('ash_pill_pos');
-    if (savedPos) {
-      const { x, y } = JSON.parse(savedPos);
-      if (typeof x === 'number' && typeof y === 'number') {
-        const pillW = pill.offsetWidth || 320;
-        const pillH = pill.offsetHeight || 38;
-        const maxW = Math.max(8, window.innerWidth - pillW - 8);
-        const maxH = Math.max(8, window.innerHeight - pillH - 8);
-        const safeX = Math.max(8, Math.min(x, maxW));
-        const safeY = Math.max(8, Math.min(y, maxH));
-        pill.style.left = safeX + 'px';
-        pill.style.top = safeY + 'px';
-        pill.style.bottom = 'auto';
-        pill.style.right = 'auto';
-      }
-    }
-  } catch {}
-
-  let isDragging = false;
-  let startX = 0, startY = 0;
-  let pillStartX = 0, pillStartY = 0;
-  let hasMoved = false;
-
-  function onDragStart(clientX, clientY) {
-    isDragging = true;
-    hasMoved = false;
-    startX = clientX;
-    startY = clientY;
-    const rect = pill.getBoundingClientRect();
-    pillStartX = rect.left;
-    pillStartY = rect.top;
-  }
-
-  function onDragMove(clientX, clientY) {
-    if (!isDragging) return;
-    const dx = clientX - startX;
-    const dy = clientY - startY;
-    if (Math.abs(dx) > 5 || Math.abs(dy) > 5) {
-      hasMoved = true;
-    }
-    if (!hasMoved) return;
-    const maxW = window.innerWidth - pill.offsetWidth - 8;
-    const maxH = window.innerHeight - pill.offsetHeight - 8;
-    const newX = Math.max(8, Math.min(pillStartX + dx, maxW));
-    const newY = Math.max(8, Math.min(pillStartY + dy, maxH));
-    pill.style.left = newX + 'px';
-    pill.style.top = newY + 'px';
-    pill.style.bottom = 'auto';
-    pill.style.right = 'auto';
-  }
-
-  function onDragEnd() {
-    if (!isDragging) return;
-    isDragging = false;
-    if (hasMoved) {
-      const rect = pill.getBoundingClientRect();
-      try {
-        localStorage.setItem('ash_pill_pos', JSON.stringify({ x: rect.left, y: rect.top }));
-      } catch {}
-    }
-  }
-
-  pill.addEventListener('mousedown', (e) => {
-    onDragStart(e.clientX, e.clientY);
-    const moveHandler = (ev) => onDragMove(ev.clientX, ev.clientY);
-    const upHandler = () => {
-      onDragEnd();
-      window.removeEventListener('mousemove', moveHandler);
-      window.removeEventListener('mouseup', upHandler);
-    };
-    window.addEventListener('mousemove', moveHandler);
-    window.addEventListener('mouseup', upHandler);
-  });
-
-  pill.addEventListener('touchstart', (e) => {
-    if (e.touches.length === 1) {
-      onDragStart(e.touches[0].clientX, e.touches[0].clientY);
-    }
-  }, { passive: true });
-
-  pill.addEventListener('touchmove', (e) => {
-    if (e.touches.length === 1 && isDragging) {
-      onDragMove(e.touches[0].clientX, e.touches[0].clientY);
-    }
-  }, { passive: true });
-
-  pill.addEventListener('touchend', () => {
-    onDragEnd();
-  });
-
   let promptSending = false;
   const promptFlashTimers = new Map();
 
-  function flashPromptBtn(btn, label, cls, ms = 1100, defaultHtml = '<span>▶ Go</span>') {
+  function flashPromptBtn(btn, label, cls, ms = 1100, defaultHtml = '<span>Go</span>') {
     if (!btn) return;
     const prev = promptFlashTimers.get(btn);
     if (prev) {
@@ -1494,15 +1100,10 @@
   }
 
   function triggerQuickGo(btn) {
-    return triggerQuickPrompt(btn, 'Go', '<span>▶ Go</span>');
+    return triggerQuickPrompt(btn, 'Go', '<span>Go</span>');
   }
 
-  pill.addEventListener('click', (e) => {
-    if (hasMoved) {
-      e.preventDefault();
-      e.stopPropagation();
-      return;
-    }
+  function handleHubAction(e) {
     const autoBtn = e.target?.closest?.('#ash-btn-auto');
     if (autoBtn) {
       e.preventDefault();
@@ -1514,7 +1115,7 @@
     if (nextBtn) {
       e.preventDefault();
       e.stopPropagation();
-      triggerQuickPrompt(nextBtn, 'So what is the next step?', '<span>⏭ Next</span>');
+      triggerQuickPrompt(nextBtn, 'So what is the next step?', '<span>Next</span>');
       return;
     }
     const goBtn = e.target?.closest?.('#ash-btn-go');
@@ -1532,7 +1133,9 @@
     }
     backdrop.classList.add('open');
     loadHubState(true);
-  });
+  }
+  pill.addEventListener('click',handleHubAction);
+  shortcuts.addEventListener('click',handleHubAction);
   backdrop.addEventListener('click', () => backdrop.classList.remove('open'));
   document.getElementById('ash-close-btn')?.addEventListener('click', () => backdrop.classList.remove('open'));
   document.getElementById('ash-refresh-btn')?.addEventListener('click', () => loadHubState(true));
@@ -1544,11 +1147,6 @@
 
   setTimeout(() => { loadHubState(false); loadRouterState(); }, 1500);
   setInterval(() => { loadHubState(false); loadRouterState(); }, 60000);
-  // Live model badge (idle & running) right below the chat header
-  const runNote = document.createElement('div');
-  runNote.id = 'ash-running-model-note';
-  document.body.appendChild(runNote);
-
   let botsCache = [];
   let lastBotsFetchAt = 0;
   let botsFetchInFlight = null;
@@ -1578,133 +1176,6 @@
     }
   }
 
-  function findBotByNameInText(text) {
-    const raw = String(text || '').trim();
-    if (!raw || !botsCache.length) return null;
-    const sorted = [...botsCache].filter((b) => b && b.name).sort((a, b) => b.name.length - a.name.length);
-    const patterns = [
-      /^Message\s+(.+)$/i,
-      /^Ask\s+(.+?)(?:\.\.\.|…)?$/i,
-      /^(.+?)\s+is working\b/i,
-      /^Open\s+(.+?)(?:'s|’s)\s+profile$/i,
-      /\b(?:queue|steer)\s+(?:for\s+)?(.+?)(?:\s*[.(—-]|$)/i
-    ];
-    for (const re of patterns) {
-      const m = raw.match(re);
-      if (m) {
-        const candidate = m[1].trim().toLowerCase();
-        const exact = sorted.find((b) => String(b.name || '').trim().toLowerCase() === candidate);
-        if (exact) return exact;
-      }
-    }
-    const lower = raw.toLowerCase();
-    for (const b of sorted) {
-      const nm = String(b.name || '').trim().toLowerCase();
-      if (!nm) continue;
-      const escaped = nm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      if (new RegExp(`(^|[^a-z0-9_])${escaped}([^a-z0-9_]|$)`, 'i').test(lower)) {
-        return b;
-      }
-    }
-    return null;
-  }
-
-  function detectActiveBot(foundComposer) {
-    if (!botsCache.length) return null;
-    const qBot = new URLSearchParams(window.location.search).get('bot');
-    if (qBot) {
-      const hit = botsCache.find((b) => b.id === qBot);
-      if (hit) return hit;
-    }
-    const loc = `${window.location.pathname || ''} ${window.location.hash || ''}`;
-    for (const b of botsCache) {
-      if (b.id && loc.includes(b.id)) return b;
-    }
-    const ariaBot = findBotByNameInText(foundComposer?.ta?.getAttribute('aria-label'));
-    if (ariaBot) return ariaBot;
-
-    const phBot = findBotByNameInText(foundComposer?.ta?.getAttribute('placeholder'));
-    if (phBot) return phBot;
-
-    const sorted = [...botsCache].filter((b) => b && b.name).sort((a, b) => b.name.length - a.name.length);
-    const topEls = Array.from(document.querySelectorAll('button, h1, h2, [role="heading"]')).filter((el) => {
-      if (el.offsetParent === null) return false;
-      const r = el.getBoundingClientRect();
-      return r.top >= 0 && r.top < 100 && r.width > 0 && r.height > 0;
-    });
-    for (const el of topEls) {
-      const txt = String(el.textContent || '').trim().toLowerCase();
-      if (!txt) continue;
-      const exact = sorted.find((b) => String(b.name || '').trim().toLowerCase() === txt);
-      if (exact) return exact;
-    }
-
-    const profileBtn = Array.from(document.querySelectorAll('button[aria-label^="Open "]')).find((b) =>
-      /(?:'s|’s)\s+profile$/i.test(b.getAttribute('aria-label') || '')
-    );
-    if (profileBtn) {
-      const pBot = findBotByNameInText(profileBtn.getAttribute('aria-label'));
-      if (pBot) return pBot;
-    }
-
-    if (lastFetchedBotId) {
-      const hit = botsCache.find((b) => b.id === lastFetchedBotId);
-      if (hit) return hit;
-    }
-    return null;
-  }
-
-  function isComposerRunning(foundComposer) {
-    const visibleStopAttr = Array.from(document.querySelectorAll('[data-composer-stop]')).find(
-      (el) => el.offsetParent !== null && el.getBoundingClientRect().width > 0
-    );
-    if (visibleStopAttr) return true;
-
-    const stopRe = /^stop\b|stop\s+(?:this\s+)?turn|interrupt/i;
-    if (foundComposer?.actionsEl) {
-      const actButtons = Array.from(foundComposer.actionsEl.querySelectorAll('button')).filter(
-        (b) => b.offsetParent !== null && b.getBoundingClientRect().width > 0
-      );
-      for (const b of actButtons) {
-        const aria = String(b.getAttribute('aria-label') || '');
-        const title = String(b.getAttribute('title') || '');
-        if (stopRe.test(aria) || stopRe.test(title)) return true;
-      }
-    }
-
-    const headerButtons = Array.from(document.querySelectorAll('button')).filter((b) => {
-      if (b.offsetParent === null) return false;
-      const r = b.getBoundingClientRect();
-      return r.top >= 0 && r.top < 110 && r.width > 0 && r.height > 0;
-    });
-    for (const b of headerButtons) {
-      const aria = String(b.getAttribute('aria-label') || '');
-      const title = String(b.getAttribute('title') || '');
-      if (stopRe.test(aria) || stopRe.test(title)) return true;
-    }
-
-    const ph = String(foundComposer?.ta?.getAttribute('placeholder') || '');
-    if (/\bis working\b/i.test(ph)) return true;
-
-    return false;
-  }
-
-  function formatAccountLabel(instanceId) {
-    if (!instanceId) return '';
-    const accts = hubState?.allowances?.accounts || [];
-    const hit = accts.find((a) => a.instanceId === instanceId);
-    if (hit?.displayName) {
-      if (hit.displayName === 'Google Gemini (Antigravity)') return 'Mina';
-      return hit.displayName;
-    }
-    if (instanceId === 'codex') return 'Codex';
-    if (instanceId === 'antigravity') return 'Mina';
-    if (instanceId === 'antigravity-803cef99-77bf-4686-b428-149233bd1050') return 'Mojtaba.mm';
-    if (instanceId === 'antigravity-78fdf303-92f9-41a2-bc00-5fc57f32c39c') return 'mojtaba';
-    if (instanceId.startsWith('claude-')) return 'Claude';
-    return instanceId;
-  }
-
   function formatModelLabel(modelId) {
     const id = String(modelId || '').trim();
     if (!id) return '';
@@ -1732,97 +1203,49 @@
     return pretty;
   }
 
-  function resolveBotModel(bot) {
-    if (!bot) return null;
-    const tasks = Array.isArray(bot.tasks) ? bot.tasks : [];
-    const qThread = new URLSearchParams(window.location.search).get('thread');
-    const activeTask =
-      (qThread && tasks.find((t) => t.threadId === qThread)) ||
-      tasks.find((t) => t.threadId === bot.threadId) ||
-      null;
-    // What is actually answering: the running model while a turn is live, then the model that answered the last turn.
-    if (activeTask?.runningModel?.model) return activeTask.runningModel;
-    const ctx = String(activeTask?.lastContextModel || '');
-    if (ctx.includes(':')) {
-      const idx = ctx.indexOf(':');
-      return { instanceId: ctx.slice(0, idx), model: ctx.slice(idx + 1) };
-    }
-    if (activeTask?.modelSelection?.model) return activeTask.modelSelection;
-    if (bot.modelSelection?.model) return bot.modelSelection;
-    return null;
+  const lastModels = new Map();
+  async function readTurn(thread,turn,at){
+    const key = thread + '~' + turn;
+    if(lastModels.has(key)) return lastModels.get(key);
+    const request = (async()=>{
+      const url = '/api/usage/traces/'+encodeURIComponent(key)+'?at='+encodeURIComponent(at);
+      const response = await fetch(url, {signal:AbortSignal.timeout(8000)});
+      if(!response.ok) return '';
+      const pending = [...((await response.json()).turns || [])];
+      while(pending.length){
+        const item=pending.pop();
+        if(item.threadId===thread && item.turnId===turn && !item.running) return item.model || '';
+        pending.push(...(item.children || []));
+      }
+      return '';
+    })().catch(()=>'');
+    lastModels.set(key,request);
+    if(lastModels.size>80) lastModels.delete(lastModels.keys().next().value);
+    if(!await request) setTimeout(()=>{if(lastModels.get(key)===request)lastModels.delete(key)},15000);
+    return request;
   }
 
-  async function updateRunningModelNote(forceRefresh = false) {
-    const found = findVisibleComposer();
-    if (!found || !found.ta) {
-      wasRunning = false;
-      lastRunNoteHtml = '';
-      runNote.style.display = 'none';
-      return;
+  async function updateRunningModelNote(){
+    mountControls();
+    for(const el of document.querySelectorAll('ash-turn-model')){
+      const {thread,turn,at,busy,running}=el.dataset;
+      const key=JSON.stringify([thread,turn,at,busy,running]);
+      if(el.dataset.shown!==key){el.textContent='';el.dataset.shown=key}
+      let model=running;
+      if(busy==='yes' && !model){
+        const bots=await refreshBotsCache(false,1800);
+        model=bots.flatMap(bot=>bot.tasks||[]).find(task=>task.threadId===thread)?.runningModel?.model;
+      }else if(busy!=='yes'){
+        model=turn && await readTurn(thread,turn,at);
+      }
+      if(!el.isConnected || el.dataset.thread!==thread || el.dataset.turn!==turn || el.dataset.busy!==busy || el.dataset.running!==running)continue;
+      const value=busy==='yes' ? (model?'Running · '+formatModelLabel(model):'Starting · awaiting model') :
+        (model?'Last prompt · '+formatModelLabel(model):turn?'Last prompt · model unavailable':'');
+      if(el.textContent!==value) el.textContent=value;
     }
-    const running = isComposerRunning(found);
-    const justStarted = running && !wasRunning;
-    wasRunning = running;
-    const maxAgeMs = running ? 5000 : 15000;
-    await refreshBotsCache(forceRefresh || justStarted || botsCache.length === 0, maxAgeMs);
-
-    // Always show the model: beside the "Running for" status while generating, otherwise just above the composer.
-    const anchor = running ? findRunningStatusAnchor() : null;
-
-    const bot = detectActiveBot(found);
-    const sel = resolveBotModel(bot);
-    if (!sel || !sel.model) {
-      lastRunNoteHtml = '';
-      runNote.style.display = 'none';
-      return;
-    }
-
-    const acct = formatAccountLabel(sel.instanceId);
-    let modelLabel = formatModelLabel(sel.model);
-    if (acct && modelLabel.toLowerCase().startsWith(acct.toLowerCase() + ' ')) {
-      modelLabel = modelLabel.slice(acct.length + 1);
-    }
-    const label = acct ? `${acct} · ${modelLabel}` : modelLabel;
-    const nextHtml = `<span class="ash-rm-dot"></span><span>${esc(label)}</span>`;
-
-    runNote.classList.toggle('running', running);
-    if (nextHtml !== lastRunNoteHtml) {
-      lastRunNoteHtml = nextHtml;
-      runNote.innerHTML = nextHtml;
-    }
-
-    const noteH = runNote.offsetHeight || 20;
-    if (anchor) {
-      // Just to the right of the "Running for …" status text.
-      const ar = anchor.getBoundingClientRect();
-      const left = Math.min(ar.right + 10, window.innerWidth - 220);
-      runNote.style.top = `${Math.round(ar.top + (ar.height - noteH) / 2)}px`;
-      runNote.style.left = `${Math.round(Math.max(8, left))}px`;
-    } else {
-      // Idle: just above the message box.
-      const cr = (found.ta.closest('form') || found.ta.parentElement).getBoundingClientRect();
-      runNote.style.top = `${Math.round(Math.max(8, cr.top - noteH - 6))}px`;
-      runNote.style.left = `${Math.round(Math.max(8, cr.left + 8))}px`;
-    }
-    runNote.style.bottom = 'auto';
-    runNote.style.display = 'flex';
   }
-
-  // Finds the visible "Running for …" status text in the chat and returns its element.
-  function findRunningStatusAnchor() {
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    let node;
-    while ((node = walker.nextNode())) {
-      const txt = String(node.nodeValue || '').trim();
-      if (!/^Running for\b/i.test(txt)) continue;
-      const el = node.parentElement;
-      if (!el || el.closest('#ash-running-model-note') || el.offsetParent === null) continue;
-      const r = el.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight) return el;
-    }
-    return null;
-  }
-
+  const watchHeader=new MutationObserver(()=>updateRunningModelNote());
+  watchHeader.observe(document.body,{attributes:true,subtree:true,attributeFilter:['data-thread','data-turn','data-busy','data-running']});
   // Swipe left or right on a bot answer to quote it into the message box as a reply.
   function quoteBotAnswerIntoComposer(msgEl) {
     const found = findVisibleComposer();
