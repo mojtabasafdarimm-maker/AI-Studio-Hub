@@ -386,7 +386,7 @@ function startCloudflareTunnel() {
       let resolved = false;
       const handleOut = (chunk) => {
         const text = chunk.toString();
-        const m = text.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
+        const m = [...text.matchAll(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/gi)].find(([url]) => new URL(url).hostname !== 'api.trycloudflare.com');
         if (m && !resolved) {
           resolved = true;
           isStartingTunnel = false;
@@ -460,6 +460,17 @@ async function checkTunnelWatchdog() {
     });
     if (res.ok || res.status === 401) {
       tunnelProbeFailCount = 0;
+      // Ensure Cloudflare Worker gateway still points to our current live tunnelUrl
+      try {
+        const gwRes = await fetch(`${GATEWAY_URL}/_gateway/status`, { signal: AbortSignal.timeout(6000) });
+        if (gwRes.ok) {
+          const gw = await gwRes.json();
+          if (gw?.activeUrl !== tunnelUrl) {
+            console.log(`[AI Hub] 🔄 Gateway URL mismatch (${gw?.activeUrl || 'none'} != ${tunnelUrl}) — re-registering...`);
+            await registerWithGateway(tunnelUrl);
+          }
+        }
+      } catch {}
     } else {
       tunnelProbeFailCount++;
     }
@@ -1813,10 +1824,9 @@ const server = http.createServer(async (req, res) => {
         if (bufferedMsgBody === null) bufferedMsgBody = await readBody(req);
         const parsed = bufferedMsgBody.length ? JSON.parse(bufferedMsgBody.toString('utf8')) : {};
         if (parsed && typeof parsed.text === 'string' && parsed.text.trim()) {
-          const routed = await Promise.race([
-            autoRouteMessage({ botId: decodeURIComponent(msgMatch[1]), threadId: parsed.threadId, text: parsed.text }),
-            new Promise((r) => setTimeout(() => r({ skipped: true, reason: 'router timeout' }), 5500))
-          ]);
+          const routed = await autoRouteMessage({
+            botId: decodeURIComponent(msgMatch[1]), threadId: parsed.threadId, text: parsed.text
+          });
           if (routed && routed.ok) {
             console.log(`[AI Router] ${routed.botName} -> ${routed.account}/${routed.model} (${routed.tier}, ${routed.judge}, ${routed.ms}ms, switched=${routed.switched})`);
           }
