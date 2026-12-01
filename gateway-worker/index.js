@@ -1,3 +1,4 @@
+const PERMANENT_ORIGIN = 'https://soe-2125-aa3.tail9cedee.ts.net:10000';
 // In-memory isolate cache so we don't burn Cloudflare Free KV's 100k reads/day limit
 let cachedTunnelUrl = null;
 let cachedTunnelAt = 0;
@@ -35,7 +36,7 @@ async function resolveActiveTunnel(env, forceRefresh = false) {
     cachedTunnelAt = now;
     return activeUrl;
   }
-  return cachedTunnelUrl;
+  return cachedTunnelUrl || PERMANENT_ORIGIN;
 }
 
 export default {
@@ -100,9 +101,23 @@ export default {
 
       proxyReq.headers.set('X-Forwarded-Host', url.host);
 
-      const response = await fetch(proxyReq);
-      if (response.status === 530 || response.status === 502) {
-        // Tunnel may have rotated — force refresh cache on next request
+      let response = await fetch(proxyReq);
+      if ((response.status === 530 || response.status === 502) && activeUrl !== PERMANENT_ORIGIN) {
+        cachedTunnelUrl = PERMANENT_ORIGIN;
+        cachedTunnelAt = Date.now();
+        const fallbackOrigin = new URL(PERMANENT_ORIGIN);
+        const retryUrl = new URL(request.url);
+        retryUrl.protocol = fallbackOrigin.protocol;
+        retryUrl.host = fallbackOrigin.host;
+        retryUrl.port = fallbackOrigin.port;
+        const retryReq = new Request(retryUrl.toString(), {
+          method: request.method,
+          headers: request.headers,
+          redirect: 'manual'
+        });
+        retryReq.headers.set('X-Forwarded-Host', url.host);
+        response = await fetch(retryReq);
+      } else if (response.status === 530 || response.status === 502) {
         cachedTunnelAt = 0;
       }
       const ct = response.headers.get("content-type") || "";

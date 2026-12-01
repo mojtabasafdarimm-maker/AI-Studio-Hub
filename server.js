@@ -313,8 +313,11 @@ function startOpenMausBot() {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Self-Healing Cloudflare Tunnel + Watchdog
+// 3. Self-Healing Permanent Tunnel (Tailscale Funnel primary, Cloudflared fallback)
 // ---------------------------------------------------------------------------
+const TAILSCALE_BIN = 'C:\\Program Files\\Tailscale\\tailscale.exe';
+const PERMANENT_FUNNEL_URL = 'https://soe-2125-aa3.tail9cedee.ts.net:10000';
+let tunnelMode = 'none'; // 'tailscale' | 'cloudflared' | 'none'
 let tunnelProcess = null;
 let tunnelUrl = null;
 let tunnelStatus = 'inactive';
@@ -331,6 +334,34 @@ function findCloudflaredBin() {
   if (fs.existsSync(p1)) return p1;
   if (fs.existsSync(p2)) return p2;
   return 'cloudflared';
+}
+
+function killOrphanCloudflared() {
+  if (process.platform !== 'win32') return;
+  try {
+    execFileSync('taskkill', ['/IM', 'cloudflared.exe', '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+  } catch {}
+}
+
+function ensureTailscaleFunnel() {
+  if (!fs.existsSync(TAILSCALE_BIN)) return null;
+  try {
+    const statusOut = execFileSync(TAILSCALE_BIN, ['funnel', 'status'], { encoding: 'utf8', timeout: 6000, windowsHide: true });
+    if (statusOut.includes('soe-2125-aa3.tail9cedee.ts.net:10000 (Funnel on)') && statusOut.includes(`http://127.0.0.1:${HUB_PORT}`)) {
+      return PERMANENT_FUNNEL_URL;
+    }
+  } catch {}
+  try {
+    execFileSync(TAILSCALE_BIN, ['funnel', '--bg', '--https=10000', `http://127.0.0.1:${HUB_PORT}`], {
+      encoding: 'utf8',
+      timeout: 10000,
+      windowsHide: true
+    });
+    return PERMANENT_FUNNEL_URL;
+  } catch (err) {
+    console.warn('[AI Hub] Tailscale Funnel unavailable, falling back to Cloudflare quick tunnel:', err.message);
+    return null;
+  }
 }
 
 function killTree(child) {
@@ -368,12 +399,29 @@ async function registerWithGateway(url) {
 }
 
 function startCloudflareTunnel() {
+  if (tunnelMode === 'tailscale' && tunnelUrl === PERMANENT_FUNNEL_URL && tunnelStatus === 'active') {
+    return Promise.resolve({ running: true, url: tunnelUrl, status: tunnelStatus });
+  }
+  const tsUrl = ensureTailscaleFunnel();
+  if (tsUrl) {
+    killOrphanCloudflared();
+    tunnelMode = 'tailscale';
+    tunnelUrl = tsUrl;
+    tunnelStatus = 'active';
+    tunnelProbeFailCount = 0;
+    lastTunnelProbeAt = Date.now();
+    console.log(`[AI Hub] 🔒 Permanent Tailscale Funnel Live: ${tunnelUrl}`);
+    registerWithGateway(tunnelUrl).catch(() => {});
+    return Promise.resolve({ running: true, url: tunnelUrl, status: tunnelStatus });
+  }
   if (Date.now() < tunnelBackoffUntil) {
     return Promise.resolve({ running: false, status: 'rate-limited' });
   }
   if (isStartingTunnel || (tunnelProcess && !tunnelProcess.killed && tunnelUrl && tunnelStatus === 'active')) {
     return Promise.resolve({ running: tunnelStatus === 'active', url: tunnelUrl, status: tunnelStatus });
   }
+  killOrphanCloudflared();
+  tunnelMode = 'cloudflared';
   isStartingTunnel = true;
   tunnelStatus = 'starting';
   return new Promise((resolve) => {
@@ -444,8 +492,9 @@ function startCloudflareTunnel() {
 }
 
 async function checkTunnelWatchdog() {
-  if (tunnelManuallyStopped || Date.now() < tunnelBackoffUntil) return;
-  if (!tunnelProcess || !tunnelUrl || tunnelStatus !== 'active') {
+  if (tunnelManuallyStopped) return;
+  if (tunnelMode !== 'tailscale' && Date.now() < tunnelBackoffUntil) return;
+  if (!tunnelUrl || tunnelStatus !== 'active' || (tunnelMode === 'cloudflared' && !tunnelProcess)) {
     if (!isStartingTunnel) startCloudflareTunnel().catch(() => {});
     return;
   }
@@ -480,10 +529,11 @@ async function checkTunnelWatchdog() {
   if (tunnelProbeFailCount >= 4) {
     console.log('[AI Hub] 🔄 Tunnel watchdog: Tunnel unreachable — restarting fresh...');
     tunnelProbeFailCount = 0;
-    killTree(tunnelProcess);
+    if (tunnelProcess) killTree(tunnelProcess);
     tunnelProcess = null;
     tunnelUrl = null;
     tunnelStatus = 'inactive';
+    if (tunnelMode === 'tailscale') tunnelMode = 'none';
     startCloudflareTunnel().catch(() => {});
   }
 }
