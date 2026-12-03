@@ -452,6 +452,13 @@
       user-select: none;
       -webkit-user-select: none;
     }
+    #ash-lite-link {
+      display: none; position: fixed; z-index: 2147483000; right: 12px;
+      bottom: calc(84px + env(safe-area-inset-bottom)); padding: 10px 14px; border-radius: 999px;
+      background: #2f6df6; color: #fff; font: 600 14px/1 system-ui, -apple-system, sans-serif;
+      text-decoration: none; box-shadow: 0 4px 14px rgba(0,0,0,.25);
+    }
+    body:has([data-browser-surface]) #ash-lite-link { display: block; }
     @media (max-width: 768px) {
       body:has([data-browser-surface]) #ash-pill {
         display: none !important;
@@ -473,6 +480,14 @@
     <button type="button" id="ash-btn-auto" class="ash-pill-seg auto" title="Toggle AI Auto-Routing (Model & Account Optimizer)"><span id="ash-auto-dot"></span><span>🤖 Auto</span></button>
   `;
   document.body.appendChild(pill);
+
+  // Fast text-mode alternative to the streamed browser view (see /lite, lite-browser.mjs)
+  const liteLink = document.createElement('a');
+  liteLink.id = 'ash-lite-link';
+  liteLink.href = '/lite';
+  liteLink.textContent = '⚡ Lite mode';
+  liteLink.title = 'Faster phone view: page as text and native fields instead of video';
+  document.body.appendChild(liteLink);
 
   const backdrop = document.createElement('div');
   backdrop.id = 'ash-backdrop';

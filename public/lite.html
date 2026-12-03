@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#111318">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<title>Hub Lite Browser</title>
+<style>
+:root {
+  --bg: #f6f7f9; --card: #ffffff; --ink: #15171c; --muted: #646b78; --line: #e3e6eb;
+  --accent: #2f6df6; --accent-ink: #ffffff; --link: #1f5fe0; --warn: #b4540a; --warn-bg: #fff4e5;
+  --field: #ffffff; --chip: #eef1f6;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111318; --card: #1a1d24; --ink: #e9ecf1; --muted: #98a0ad; --line: #2a2f3a;
+    --accent: #5b8cff; --accent-ink: #0b0d12; --link: #8fb0ff; --warn: #ffb067; --warn-bg: #2b2115;
+    --field: #12151b; --chip: #242935;
+  }
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+body { padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
+button, input, select, textarea { font: inherit; color: inherit; }
+
+/* Top bar */
+.bar { position: sticky; top: 0; z-index: 20; background: var(--card); border-bottom: 1px solid var(--line);
+  padding: calc(6px + env(safe-area-inset-top)) 8px 6px; display: flex; gap: 6px; align-items: center; }
+.ib { flex: none; width: 38px; height: 38px; border: 0; border-radius: 10px; background: var(--chip); font-size: 17px; display: grid; place-items: center; }
+.ib:active { filter: brightness(.9); }
+.url { flex: 1; min-width: 0; }
+.url input { width: 100%; height: 38px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); padding: 0 10px; font-size: 15px; }
+.progress { position: absolute; left: 0; bottom: -1px; height: 2px; width: 0; background: var(--accent); transition: width .3s; }
+.busy .progress { width: 85%; transition: width 6s cubic-bezier(.1,.7,.2,1); }
+
+.title { padding: 10px 14px 2px; font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.banner { margin: 8px 12px 0; padding: 10px 12px; border-radius: 10px; background: var(--warn-bg); color: var(--warn); font-size: 14px; display: none; }
+.banner.show { display: block; }
+
+/* Page content */
+main { padding: 6px 12px 12px; max-width: 720px; margin: 0 auto; }
+.h { font-weight: 700; margin: 16px 0 6px; line-height: 1.25; }
+.h1 { font-size: 22px; } .h2 { font-size: 19px; } .h3, .h4, .h5, .h6 { font-size: 16px; }
+.p { margin: 6px 0; color: var(--ink); overflow-wrap: anywhere; }
+.img { margin: 6px 0; color: var(--muted); font-size: 13px; }
+.hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
+.a { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 8px 2px; color: var(--link); text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
+.btns { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.btn { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 9px 14px; min-height: 40px; max-width: 100%; text-align: left; overflow-wrap: anywhere; }
+.btn.on { border-color: var(--accent); color: var(--accent); }
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+details.links { margin: 6px 0; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+details.links summary { padding: 10px 12px; color: var(--muted); font-size: 14px; }
+details.links .a { padding: 9px 12px; border-top: 1px solid var(--line); }
+
+.field { margin: 10px 0; }
+.field label { display: block; font-size: 14px; color: var(--muted); margin-bottom: 4px; }
+.field .row { display: flex; gap: 6px; }
+.field input:not([type=checkbox]):not([type=radio]), .field select, .field textarea {
+  width: 100%; min-height: 46px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); padding: 10px 12px; font-size: 16px; }
+.field textarea { min-height: 90px; resize: vertical; }
+.field.dirty input, .field.dirty select, .field.dirty textarea { border-color: var(--accent); }
+.check { display: flex; align-items: center; gap: 10px; padding: 8px 0; }
+.check input { width: 22px; height: 22px; accent-color: var(--accent); }
+.frame { margin: 10px 0; padding: 12px; border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); font-size: 14px; }
+.frame button { margin-top: 8px; }
+.more { display: flex; gap: 8px; margin: 18px 0 6px; }
+.more .btn { flex: 1; text-align: center; }
+.empty { color: var(--muted); padding: 40px 10px; text-align: center; }
+
+/* Send bar */
+.send { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+  background: var(--card); border-top: 1px solid var(--line); display: none; gap: 8px; }
+.send.show { display: flex; }
+.send .btn { flex: 1; text-align: center; border-radius: 12px; }
+
+/* Sheets (tabs / screen) */
+.sheet { position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,.45); display: none; }
+.sheet.show { display: block; }
+.panel { position: absolute; left: 0; right: 0; bottom: 0; max-height: 92vh; overflow: auto; background: var(--card); border-radius: 16px 16px 0 0; padding: 12px 12px calc(12px + env(safe-area-inset-bottom)); }
+.panel h3 { margin: 4px 4px 10px; font-size: 16px; }
+.tab { display: block; width: 100%; text-align: left; border: 1px solid var(--line); background: var(--bg); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; }
+.tab.cur { border-color: var(--accent); }
+.tab small { display: block; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shotwrap { position: relative; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #000; }
+.shotwrap img { display: block; width: 100%; height: auto; touch-action: manipulation; }
+.dot { position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50%; border: 2px solid var(--accent); pointer-events: none; animation: ping .5s ease-out forwards; }
+@keyframes ping { from { transform: scale(.4); opacity: 1 } to { transform: scale(1.6); opacity: 0 } }
+.shotbar { display: flex; gap: 6px; margin-top: 8px; }
+.shotbar input { flex: 1; min-width: 0; height: 42px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); padding: 0 10px; font-size: 16px; }
+.hint { color: var(--muted); font-size: 13px; margin: 6px 2px; }
+.toast { position: fixed; left: 50%; bottom: calc(90px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 60; background: #222; color: #fff; padding: 10px 14px; border-radius: 10px; font-size: 14px; max-width: 90vw; display: none; }
+.toast.show { display: block; }
+</style>
+</head>
+<body>
+<div class="bar" id="bar">
+  <button class="ib" id="backBtn" aria-label="Back">‹</button>
+  <form class="url" id="urlForm"><input id="url" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Search or URL" enterkeyhint="go"></form>
+  <button class="ib" id="reloadBtn" aria-label="Reload">⟳</button>
+  <button class="ib" id="tabsBtn" aria-label="Tabs">⧉</button>
+  <button class="ib" id="shotBtn" aria-label="Screen view">📷</button>
+  <div class="progress"></div>
+</div>
+<div class="title" id="title">Connecting to your PC browser…</div>
+<div class="banner" id="banner"></div>
+<main id="page"><div class="empty">Loading…</div></main>
+
+<div class="send" id="sendBar">
+  <button class="btn" id="discardBtn">Discard</button>
+  <button class="btn primary" id="fillBtn">Fill on PC</button>
+</div>
+
+<div class="sheet" id="tabsSheet"><div class="panel">
+  <h3>Tabs on your PC</h3>
+  <div id="tabsList"></div>
+  <button class="btn" id="newTabBtn" style="width:100%;text-align:center">+ New tab</button>
+</div></div>
+
+<div class="sheet" id="shotSheet"><div class="panel">
+  <h3 style="display:flex;justify-content:space-between;align-items:center">Screen view
+    <span><label class="hint" style="margin-right:8px"><input type="checkbox" id="liveChk"> live</label><button class="ib" id="shotClose" aria-label="Close" style="display:inline-grid">✕</button></span></h3>
+  <div class="shotwrap" id="shotWrap"><img id="shotImg" alt="Screenshot of the PC browser"></div>
+  <div class="hint">Tap the picture to click there on the PC. Use this for captchas, maps and anything that isn't text.</div>
+  <form class="shotbar" id="shotType"><input id="shotText" placeholder="Type into the focused box" autocomplete="off" enterkeyhint="send"><button class="btn primary" type="submit">Send ⏎</button></form>
+</div></div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch {} }
+  };
+  let tabId = store.get('liteTab') || '';
+  let snap = null;          // last rendered snapshot
+  let busy = false;
+  let lastUrl = '';
+  const dirty = new Map();  // field id -> value typed on the phone (not yet sent)
+
+  function h(tag, props, ...kids) {
+    const el = document.createElement(tag);
+    if (props) for (const [k, v] of Object.entries(props)) {
+      if (v === undefined || v === null || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k === 'text') el.textContent = v;
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else if (k in el && typeof v !== 'string') el[k] = v;
+      else el.setAttribute(k, v === true ? '' : v);
+    }
+    for (const kid of kids.flat()) if (kid) el.append(kid);
+    return el;
+  }
+
+  let toastT;
+  function toast(msg) {
+    const t = $('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toastT);
+    toastT = setTimeout(() => t.classList.remove('show'), 3200);
+  }
+  function setBusy(b) { busy = b; $('bar').classList.toggle('busy', b); }
+  function updateSendBar() { $('sendBar').classList.toggle('show', dirty.size > 0); }
+
+  async function api(path, body) {
+    const opt = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+    const r = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...opt });
+    const data = await r.json().catch(() => ({ ok: false, error: 'Bad response from Hub' }));
+    if (!r.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + r.status));
+    return data;
+  }
+
+  // ---------- rendering ----------
+  function render(s) {
+    snap = s;
+    dirty.clear();
+    updateSendBar();
+    $('banner').classList.remove('show');
+    if (s.tabId && s.tabId !== tabId) { tabId = s.tabId; store.set('liteTab', tabId); }
+    if (document.activeElement !== $('url')) $('url').value = s.url || '';
+    $('title').textContent = s.title || s.url || '';
+    document.title = (s.title ? s.title + ' · ' : '') + 'Hub Lite';
+
+    const page = $('page');
+    page.replaceChildren();
+    const items = s.items || [];
+    const hasPrimary = (() => {
+      // Highlight the first submit button that follows a field (usually "Sign in" / "Next")
+      let seenField = false;
+      for (const it of items) {
+        if (it.k === 'in') seenField = true;
+        if (seenField && it.k === 'btn' && (it.submit || /^(sign ?in|log ?in|next|continue|submit|verify|send|search|save|ok)\b/i.test(it.t))) return it.id;
+      }
+      return -1;
+    })();
+
+    let i = 0;
+    let firstField = null;
+    while (i < items.length) {
+      const it = items[i];
+      if (it.k === 'btn') {
+        const row = h('div', { class: 'btns' });
+        while (i < items.length && items[i].k === 'btn') {
+          const b = items[i];
+          row.append(h('button', { class: 'btn' + (b.on ? ' on' : '') + (b.id === hasPrimary ? ' primary' : ''), text: b.t, onclick: () => tapItem(b.id) }));
+          i++;
+        }
+        page.append(row);
+        continue;
+      }
+      if (it.k === 'a') {
+        // Runs of short links (menus/footers) collapse so the real content stays visible
+        let j = i;
+        while (j < items.length && items[j].k === 'a' && items[j].t.length < 40) j++;
+        if (j - i >= 6) {
+          const d = h('details', { class: 'links' }, h('summary', { text: (j - i) + ' links — ' + items.slice(i, i + 3).map((x) => x.t).join(', ') + '…' }));
+          for (let k = i; k < j; k++) d.append(linkEl(items[k]));
+          page.append(d);
+          i = j;
+          continue;
+        }
+        page.append(linkEl(it));
+        i++;
+        continue;
+      }
+      if (it.k === 'in') {
+        const f = fieldEl(it);
+        if (!firstField && it.type !== 'checkbox' && it.type !== 'radio' && !it.ro) firstField = f;
+        page.append(f);
+        i++;
+        continue;
+      }
+      if (it.k === 'h') page.append(h('div', { class: 'h h' + it.lvl, text: it.t }));
+      else if (it.k === 'p') page.append(h('p', { class: 'p', text: it.t }));
+      else if (it.k === 'img') page.append(h('div', { class: 'img', text: '🖼 ' + it.t }));
+      else if (it.k === 'hr') page.append(h('hr', { class: 'hr' }));
+      else if (it.k === 'frame') page.append(h('div', { class: 'frame' },
+        h('div', { text: '▣ ' + it.t + (it.host ? ' (' + it.host + ')' : '') + ' — this box can’t be read as text (captcha, payment or sign-in widget).' }),
+        h('button', { class: 'btn', text: '📷 Open screen view', onclick: openShot })));
+      i++;
+    }
+    if (!items.length) page.append(h('div', { class: 'empty', text: 'This page has no readable text. Use 📷 Screen view.' }));
+    if (s.truncated || (s.scroll && s.scroll.y + s.scroll.vh < s.scroll.h - 20)) {
+      page.append(h('div', { class: 'more' },
+        h('button', { class: 'btn', text: '⬆ Top', onclick: () => act({ type: 'scroll', dir: 'top' }) }),
+        h('button', { class: 'btn', text: '⬇ Load more', onclick: () => act({ type: 'scroll', dir: 'down' }) })));
+    }
+    // New page with a login form: jump straight to it
+    if (s.url !== lastUrl) {
+      lastUrl = s.url;
+      window.scrollTo(0, 0);
+      if (firstField && items.some((x) => x.k === 'in' && x.type === 'password')) firstField.scrollIntoView({ block: 'center' });
+    }
+  }
+
+  function linkEl(it) {
+    return h('button', { class: 'a', text: it.t, title: it.href, onclick: () => tapItem(it.id) });
+  }
+
+  function markDirty(it, wrap, value) {
+    dirty.set(it.id, value);
+    wrap.classList.add('dirty');
+    updateSendBar();
+  }
+
+  function fieldEl(it) {
+    const wrap = h('div', { class: 'field' });
+    const labelText = it.label || it.ph || (it.type === 'password' ? 'Password' : 'Field');
+    if (it.type === 'checkbox' || it.type === 'radio') {
+      const cb = h('input', { type: it.type, checked: !!it.checked, onchange: () => markDirty(it, wrap, cb.checked) });
+      wrap.append(h('label', { class: 'check' }, cb, h('span', { text: labelText })));
+      return wrap;
+    }
+    const fid = 'f' + it.id;
+    wrap.append(h('label', { for: fid, text: labelText + (it.req ? ' *' : '') }));
+    let input;
+    if (it.type === 'select') {
+      input = h('select', { id: fid, onchange: () => markDirty(it, wrap, input.value) },
+        (it.opts || []).map(([v, t]) => h('option', { value: v, text: t || v, selected: v === it.val })));
+    } else if (it.type === 'textarea') {
+      input = h('textarea', { id: fid, placeholder: it.ph || '', oninput: () => markDirty(it, wrap, input.value) });
+      input.value = it.val || '';
+    } else {
+      const typeMap = { email: 'email', password: 'password', tel: 'tel', number: 'number', url: 'url', search: 'search', date: 'date', time: 'time', 'datetime-local': 'datetime-local', month: 'month' };
+      input = h('input', {
+        id: fid, type: typeMap[it.type] || 'text', placeholder: it.ph || '',
+        autocomplete: it.ac || 'off', autocapitalize: /email|username|url|password/.test(it.ac + it.type) ? 'off' : undefined,
+        autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'go', readOnly: !!it.ro,
+        inputmode: it.ac === 'one-time-code' ? 'numeric' : it.im || undefined,
+        maxlength: it.max ? String(it.max) : undefined,
+        oninput: () => markDirty(it, wrap, input.value),
+        onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); input.blur(); markDirty(it, wrap, input.value); sendFields({ enter: true }); } }
+      });
+      input.value = it.val || '';
+    }
+    if (it.type === 'password') {
+      const eye = h('button', { class: 'ib', type: 'button', 'aria-label': 'Show password', text: '👁', onclick: () => { input.type = input.type === 'password' ? 'text' : 'password'; } });
+      wrap.append(h('div', { class: 'row' }, input, eye));
+    } else wrap.append(input);
+    return wrap;
+  }
+
+  // ---------- actions ----------
+  function pendingFields() { return [...dirty.entries()].map(([id, value]) => ({ id, value })); }
+
+  async function act(body, { keepDirty } = {}) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const s = await api('/api/hub/lite/act', { tabId, gen: snap ? snap.gen : 0, ...body });
+      render(s);
+      if (s.note) toast(s.note);
+      if ($('shotSheet').classList.contains('show')) refreshShot();
+    } catch (e) {
+      toast('⚠ ' + e.message);
+      if (!keepDirty) dirty.clear(), updateSendBar();
+    } finally { setBusy(false); }
+  }
+  // A tap sends everything typed so far plus the click: one round trip for a whole login.
+  function tapItem(id) { act({ type: 'click', fields: pendingFields(), clickId: id }, { keepDirty: true }); }
+  function sendFields(extra) { act({ type: 'fill', fields: pendingFields(), ...extra }, { keepDirty: true }); }
+
+  async function load({ quiet } = {}) {
+    if (busy) return;
+    if (quiet && dirty.size) {
+      // Don't wipe what the user is typing; just check and warn.
+      try {
+        const s = await api('/api/hub/lite/snapshot?tab=' + encodeURIComponent(tabId) + '&since=' + encodeURIComponent(snap?.hash || ''));
+        if (!s.same) { $('banner').textContent = 'The page changed on your PC. Send or discard your typing to see it.'; $('banner').classList.add('show'); }
+      } catch {}
+      return;
+    }
+    if (!quiet) setBusy(true);
+    try {
+      const s = await api('/api/hub/lite/snapshot?tab=' + encodeURIComponent(tabId) + (quiet && snap ? '&since=' + encodeURIComponent(snap.hash) : ''));
+      if (!s.same) render(s);
+    } catch (e) {
+      if (!quiet) {
+        $('title').textContent = 'Can’t reach the PC browser';
+        $('page').replaceChildren(h('div', { class: 'empty', text: e.message }));
+      }
+    } finally { if (!quiet) setBusy(false); }
+  }
+
+  // ---------- tabs ----------
+  async function openTabs() {
+    $('tabsSheet').classList.add('show');
+    const list = $('tabsList');
+    list.replaceChildren(h('div', { class: 'hint', text: 'Loading…' }));
+    try {
+      const { tabs } = await api('/api/hub/lite/tabs');
+      list.replaceChildren(...tabs.map((t) => h('button', { class: 'tab' + (t.id === tabId ? ' cur' : ''), onclick: () => switchTab(t.id) },
+        h('span', { text: t.title || 'Untitled' }), h('small', { text: t.url }))));
+      if (!tabs.length) list.replaceChildren(h('div', { class: 'hint', text: 'No tabs open.' }));
+    } catch (e) { list.replaceChildren(h('div', { class: 'hint', text: e.message })); }
+  }
+  async function switchTab(id) {
+    $('tabsSheet').classList.remove('show');
+    tabId = id; store.set('liteTab', id); lastUrl = '';
+    api('/api/hub/lite/tab', { id }).catch(() => {});
+    await load();
+  }
+
+  // ---------- screen view (fallback) ----------
+  let shotLoading = false;
+  function refreshShot() {
+    if (shotLoading) return;
+    shotLoading = true;
+    const img = $('shotImg');
+    const next = new Image();
+    next.onload = () => { img.src = next.src; shotLoading = false; if ($('liveChk').checked && $('shotSheet').classList.contains('show')) setTimeout(refreshShot, 700); };
+    next.onerror = () => { shotLoading = false; };
+    next.src = '/api/hub/lite/shot?q=50&tab=' + encodeURIComponent(tabId) + '&t=' + Date.now();
+  }
+  function openShot() { $('shotSheet').classList.add('show'); refreshShot(); }
+  $('shotImg').addEventListener('click', async (e) => {
+    const r = e.target.getBoundingClientRect();
+    const fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
+    const dot = h('div', { class: 'dot' });
+    dot.style.left = (fx * 100) + '%'; dot.style.top = (fy * 100) + '%';
+    $('shotWrap').append(dot); setTimeout(() => dot.remove(), 600);
+    await act({ type: 'tap', fx, fy });
+  });
+  $('shotType').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const text = $('shotText').value;
+    $('shotText').value = '';
+    await act({ type: 'type', text, enter: true });
+  });
+  $('shotClose').onclick = () => { $('shotSheet').classList.remove('show'); $('liveChk').checked = false; };
+  $('liveChk').onchange = () => { if ($('liveChk').checked) refreshShot(); };
+
+  // ---------- wiring ----------
+  $('urlForm').addEventListener('submit', (e) => { e.preventDefault(); const u = $('url').value.trim(); $('url').blur(); if (u) act({ type: 'navigate', url: u }); });
+  $('backBtn').onclick = () => act({ type: 'back' });
+  $('reloadBtn').onclick = () => act({ type: 'reload' });
+  $('tabsBtn').onclick = openTabs;
+  $('shotBtn').onclick = openShot;
+  $('newTabBtn').onclick = async () => {
+    const u = prompt('Open URL in a new PC tab', '');
+    if (u === null) return;
+    try { const t = await api('/api/hub/lite/tab', { url: u }); await switchTab(t.id); } catch (e) { toast('⚠ ' + e.message); }
+  };
+  $('fillBtn').onclick = () => sendFields({});
+  $('discardBtn').onclick = () => { dirty.clear(); render(snap); };
+  for (const id of ['tabsSheet', 'shotSheet']) $(id).addEventListener('click', (e) => { if (e.target === $(id)) { $(id).classList.remove('show'); $('liveChk').checked = false; } });
+
+  // Keep in sync with what the agent does on the PC (cheap: server answers "same" when nothing changed)
+  setInterval(() => {
+    if (document.hidden || busy) return;
+    const a = document.activeElement;
+    if (a && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return;
+    load({ quiet: true });
+  }, 3000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) load({ quiet: true }); });
+
+  const qs = new URLSearchParams(location.search);
+  if (qs.get('url')) act({ type: 'navigate', url: qs.get('url') }); else load();
+})();
+</script>
+</body>
+</html>
