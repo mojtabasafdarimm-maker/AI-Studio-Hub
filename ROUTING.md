@@ -12,7 +12,7 @@ Thresholds live in `%LOCALAPPDATA%\AIStudioHub\watchdog-config.json`.
 | **Google Gemini (Antigravity)** (Mina) | `antigravity` | Google AI Pro (v1.4.3) | Always-on light watch work (`gemini-3.8-flash`), and second fallback. |
 | **mojtaba** (free) | `antigravity-78fdf303-92f9-41a2-bc00-5fc57f32c39c` | Free tier | Last-resort fallback only. No always-on or heavy bots. |
 | **Codex** | `codex` | ChatGPT Plus | **Reserved for GlenNeely.** Conserve weekly quota. |
-| **Claude** | `claude-4555334c-65b2-45bf-b8ac-49bb946b7364` | Claude subscription | Hub admin, thesis writing, khadang/Comet (Haiku), Neely River engine. |
+| **Claude** | `claude-4555334c-65b2-45bf-b8ac-49bb946b7364` | Claude subscription | Hub admin, thesis writing, khadang/Comet (Sonnet), Neely River engine. |
 
 Never assign `Argon` models unless Moji asks for them.
 
@@ -27,8 +27,8 @@ Never assign `Argon` models unless Moji asks for them.
 | AI Studio Hub Lead | Hub admin and code | Claude / `claude-opus-5-5` | heavy |
 | Thesis & Research Assistant | Long-form academic writing | Claude / `claude-opus-5-5` | heavy |
 | PhD & Defense Coordinator | Planning and coordination | Mojtaba.mm / `gemini-4-carbon` | standard |
-| khadang | Chief of Staff, routines, alerts | Claude / `claude-haiku-5-5` | light |
-| Comet | Email, calendar, messages | Claude / `claude-haiku-5-5` | light |
+| khadang | Chief of Staff, routines, alerts | Claude / `claude-sonnet-5-5` | light |
+| Comet | Email, calendar, messages | Claude / `claude-sonnet-5-5` | light |
 | Conference & Career Scout | Scheduled web scouting | Mojtaba.mm / `gemini-3.8-flash` | light |
 | Grader | Grading help | Mojtaba.mm / `gemini-3.8-flash` | light |
 | Parlez | French practice | Mina / `gemini-3.8-flash` | light |
@@ -38,7 +38,7 @@ Never assign `Argon` models unless Moji asks for them.
 
 - **Move:** when a bot's account/model has **≤ 8%** left (the lower of its 5-hour and weekly windows).
   Exception: if only the 5-hour window is low and it resets within 45 minutes, the bot waits.
-- **Tier** comes from the model name (`modelTiers` in the router policy): Opus, Neon, Orchestrator, gpt-6.2 = heavy; Haiku, Flash = light; everything else = standard.
+- **Tier** comes from the model name (`modelTiers` in the router policy): Opus, Neon, Orchestrator, gpt-6.2 = heavy; Flash = light; everything else = standard.
 - **Target:** the first account in the bot's tier chain that has **≥ 25%** left:
 
 | Tier | 1st choice | 2nd | 3rd |

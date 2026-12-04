@@ -33,7 +33,7 @@ const norm = (s) => String(s || '').toLowerCase()
   .replace(/\s+/g, ' ')
   .trim();
 
-const FAMILIES = ['fable', 'opus', 'sonnet', 'haiku', 'flash', 'neon', 'carbon', 'argon', 'hydrogen', 'sol', 'astra', 'terra', 'luna', 'orchestrator', 'gpt oss'];
+const FAMILIES = ['fable', 'opus', 'sonnet', 'flash', 'neon', 'carbon', 'argon', 'hydrogen', 'sol', 'astra', 'terra', 'luna', 'orchestrator', 'gpt oss'];
 const VENDOR_DEFAULTS = { claude: 'claude-opus-5-5', gemini: 'gemini-4-neon', gpt: 'gpt-6.2-sol', codex: 'gpt-6.2-sol', chatgpt: 'gpt-6.2-sol' };
 
 function isVariant(label) { return /\(1m\)|· fast|\+priority/i.test(label); }
@@ -87,7 +87,7 @@ function buildAliases(accounts) {
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '[\\s\\-_.()]*');
 const STRONG = String.raw`(?:use|using|via|switch(?:ing)? to|run (?:this |it |that )?(?:on|with|using)|do (?:this |it |that )?(?:on|with)|model\s*[:=]|on model|with model)`;
 const WEAK = String.raw`(?:with|on|in)`;
-const UNAMBIGUOUS = new Set(['opus', 'sonnet', 'haiku', 'fable', 'orchestrator']);
+const UNAMBIGUOUS = new Set(['opus', 'sonnet', 'fable', 'orchestrator']);
 
 /** Returns {modelId, label, alias, accountHint} when the text names a model to run on, else null. */
 export function detectModelRequest(text, accounts) {

@@ -27,7 +27,7 @@ export const DEFAULT_POLICY = {
   modelTiers: [
     { match: 'opus|neon|orchestrator|argon|gpt-6\\.2-sol|gpt-5\\.5|sol$', tier: 'heavy' },
     { match: 'sonnet|carbon|gpt-oss|gpt-6-luna|luna|pro', tier: 'standard' },
-    { match: 'flash|hydrogen|mini|lite|haiku', tier: 'light' }
+    { match: 'flash|hydrogen|mini|lite', tier: 'light' }
   ],
   avoidModels: ['argon', 'gpt-oss'], // Do not assign Argon or low-capacity/128k gpt-oss unless explicitly requested
   avoidInstances: ['claudeApi'], // Never spend pay-per-token API credits automatically; use subscriptions only
