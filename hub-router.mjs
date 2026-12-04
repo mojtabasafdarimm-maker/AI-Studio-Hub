@@ -149,6 +149,23 @@ function priceFor(model, tier, catalog, policy) {
 export function classifyTask(text, policy = loadPolicy()) {
   const t = String(text || '');
   const lower = t.toLowerCase();
+  const tag = t.match(/(?:^|\s)#(light|standard|heavy)\b/i);
+  if (tag) return { tier: tag[1].toLowerCase(), score: null, reasons: ['explicit tier'], confident: true };
+  if (/^(?:what (?:is|does)|define)\b/i.test(t) && t.length < 100 && !/\b(and|then|why|caus\w+)\b/i.test(t)) {
+    return { tier: 'standard', score: 1, reasons: ['short explanatory question'] };
+  }
+  const engineering = /\b(debug|refactor|redesign|migrate|diagnose|prove|derive)\b|\b(?:fix|trace|investigate|reproduce)\b.{0,70}\b(?:bug|race condition|regression|crash|deadlock|memory leak|intermittent failure)\b/i;
+  const synthesis = /\b(?:reconcile|synthesi[sz]e|critically (?:evaluate|compare))\b.{0,100}\b(?:studies|papers|evidence|findings|sources)\b/i;
+  if (engineering.test(t) || synthesis.test(t)) {
+    return { tier: 'heavy', score: null, reasons: [engineering.test(t) ? 'engineering or proof' : 'research synthesis'], confident: true };
+  }
+  if (/\b(draft|rewrite|translate|compare|analy[sz]e|implement)\b/i.test(t)) {
+    return { tier: 'standard', score: 1, reasons: ['writing, analysis or implementation'] };
+  }
+  if (/^(?:(?:please|can you|could you)\s+)?(?:check (?:the |my )?(?:status|quota|inbox)|(?:list|show) (?:the |my )?(?:files|meetings|bots)|remind me)\b/i.test(t) &&
+      !/\b(and|then|implement|analy[sz]e|compare|explain)\b/i.test(t) && t.length < 160) {
+    return { tier: 'light', score: null, reasons: ['simple lookup or reminder'], confident: true };
+  }
   const reasons = [];
   let score = 1;
   if (t.length > 2500) { score += 1; reasons.push('long prompt'); }
@@ -182,16 +199,19 @@ function modelTier(model, policy) {
 
 function headroomFor(account, model) {
   const poolVals = [];
-  const labelKey = String(model.label || model.id).toLowerCase().replace(/\s*\(.*\)/, '');
+  const labelKey = String(model.label || model.id).trim().toLowerCase();
   for (const pool of account.models || []) {
-    const included = (pool.modelsIncluded || []).join(' ').toLowerCase();
-    if (included.includes(labelKey)) {
+    if ((pool.modelsIncluded || []).some((label) => label.toLowerCase() === labelKey)) {
       for (const w of pool.windows || []) {
         if (w && Number.isFinite(w.remainingPercent)) poolVals.push(w);
       }
     }
   }
   if (poolVals.length) {
+    for (const window of [account.fiveHour, account.weekly]) {
+      if (Number.isFinite(window?.remainingPercent) && (!window.modelsIncluded?.length ||
+          window.modelsIncluded.some((label) => label.toLowerCase() === labelKey))) poolVals.push(window);
+    }
     const weekly = poolVals.find((w) => /week/i.test(w.label || '')) || account.weekly || null;
     return { percent: Math.min(...poolVals.map((w) => w.remainingPercent)), weekly };
   }
@@ -217,7 +237,7 @@ function getBotSnapshot(botId) {
 
 export function getThreadContext(threadId, botId) {
   const bot = getBotSnapshot(botId);
-  const taskSnap = bot && threadId ? (bot.tasks || []).find((t) => t.threadId === threadId) : null;
+  const taskSnap = bot?.tasks?.find((t) => t.threadId === (threadId || bot.threadId));
   const effectiveModelSel = taskSnap?.modelSelection || bot?.modelSelection || null;
   const contextTokens = Number(taskSnap?.usage?.context?.tokens || 0);
   const botInfo = bot
@@ -284,7 +304,7 @@ function listAntigravityTokens() {
   return out;
 }
 
-async function getAccessTokenForFile(tokenFile) {
+async function getAccessTokenForFile(tokenFile, signal) {
   const cached = oauthCache.get(tokenFile);
   if (cached && cached.expiresAt > Date.now() + 60_000) return cached;
   const creds = JSON.parse(fs.readFileSync(tokenFile, 'utf8'));
@@ -296,7 +316,7 @@ async function getAccessTokenForFile(tokenFile) {
       client_secret: creds.client_secret,
       refresh_token: creds.refresh_token
     }),
-    signal: AbortSignal.timeout(3000)
+    signal
   });
   if (!res.ok) throw new Error(`OAuth HTTP ${res.status}`);
   const tok = await res.json();
@@ -311,6 +331,7 @@ async function getAccessTokenForFile(tokenFile) {
 }
 
 export async function aiJudgeTask({ botInfo, firstGoal, recentTurns, prompt }) {
+  const signal = AbortSignal.timeout(1500);
   const tokens = listAntigravityTokens();
   if (!tokens.length) return null;
 
@@ -333,7 +354,8 @@ export async function aiJudgeTask({ botInfo, firstGoal, recentTurns, prompt }) {
 
   for (const tf of tokens) {
     try {
-      const auth = await getAccessTokenForFile(tf);
+      if (signal.aborted) break;
+      const auth = await getAccessTokenForFile(tf, signal);
       const res = await fetch('https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent', {
         method: 'POST',
         headers: {
@@ -349,7 +371,7 @@ export async function aiJudgeTask({ botInfo, firstGoal, recentTurns, prompt }) {
             generationConfig: { temperature: 0, maxOutputTokens: 120, responseMimeType: 'application/json' }
           }
         }),
-        signal: AbortSignal.timeout(4000)
+        signal
       });
       if (!res.ok) continue;
       const data = await res.json();
@@ -371,24 +393,46 @@ export async function aiJudgeTask({ botInfo, firstGoal, recentTurns, prompt }) {
 // -----------------------------------------------------------------------------
 // Core Routing Engine
 // -----------------------------------------------------------------------------
-export async function routeTask({ text, botName, tier: forcedTier, allowances, catalog, policy, contextTokens = 0 } = {}) {
-  policy = policy || loadPolicy();
-  catalog = catalog || (await loadCatalog());
-  if (!allowances) {
-    const res = await fetch(`${HUB}/api/hub/allowances`, { signal: AbortSignal.timeout(15000) });
-    allowances = await res.json();
+let pricingRefresh;
+function cachedCatalog() {
+  let catalog;
+  try { catalog = JSON.parse(fs.readFileSync(CATALOG_FILE, 'utf8')); } catch {}
+  if (!pricingRefresh && !(Date.now() - catalog?.fetchedAt < CATALOG_TTL_MS)) {
+    pricingRefresh = loadCatalog(true).finally(() => { pricingRefresh = null; });
   }
+  return catalog || { models: {} };
+}
+
+async function currentAllowances() {
+  try {
+    const res = await fetch(HUB + '/api/hub/allowances', { signal: AbortSignal.timeout(2200) });
+    if (!res.ok) throw new Error('Quota check returned HTTP ' + res.status);
+    return await res.json();
+  } catch (error) {
+    let cached;
+    try { cached = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'allowances-cache.json'), 'utf8')); } catch {}
+    if (cached?.observedAt && Date.now() - cached.observedAt < 120000) return cached;
+    throw error;
+  }
+}
+
+export async function routeTask({ text, botName, tier: forcedTier, allowances, catalog, policy, contextTokens = 0, current, retry = false, continueChat = false } = {}) {
+  policy = policy || loadPolicy();
+  catalog ||= cachedCatalog();
+  allowances ||= await currentAllowances();
   const cls = forcedTier ? { tier: forcedTier, score: null, reasons: ['forced tier'] } : classifyTask(text, policy);
   const need = TIER[cls.tier];
   const candidates = [];
 
   for (const acct of allowances.accounts || []) {
-    if (acct.authenticated === false) continue;
+    if (allowances.stale || acct.instanceObserved === false || acct.authenticated !== true || acct.enabled === false ||
+        (acct.providerState && acct.providerState !== 'available')) continue;
+    if (/sign in again|not (?:signed in|authenticated)|unauthenticated|invalid_grant|token.{0,24}expired/i.test([acct.error, acct.aiTestError].join(' '))) continue;
     if ((policy.avoidInstances || []).includes(acct.instanceId) || acct.access === 'api') continue;
     const key = `${acct.displayName} ${acct.instanceId} ${acct.email || ''}`.toLowerCase();
     let reserved = false;
     for (const [who, bots] of Object.entries(policy.reserveAccounts || {})) {
-      if (key.includes(who.toLowerCase()) && botName && !bots.map((b) => b.toLowerCase()).includes(String(botName).toLowerCase())) {
+      if (key.includes(who.toLowerCase()) && !bots.map((b) => b.toLowerCase()).includes(String(botName || '').toLowerCase())) {
         reserved = true;
       }
     }
@@ -396,9 +440,9 @@ export async function routeTask({ text, botName, tier: forcedTier, allowances, c
 
     for (const m of acct.availableModels || []) {
       if (policy.avoidModels.some((a) => `${m.id} ${m.label}`.toLowerCase().includes(a))) continue;
-      if (contextTokens > 85000) {
+      if (contextTokens > 0) {
         const catHit = catalog.models?.[slug(m.id)] || catalog.models?.[slug(m.label)];
-        if (catHit?.ctx && catHit.ctx < 200000) continue;
+        if (catHit?.ctx && catHit.ctx < contextTokens + Math.max(4096, Math.ceil(String(text || '').length / 3))) continue;
       }
       const mt = modelTier(m, policy);
       // Light tasks -> any tier; Standard -> standard/heavy; Heavy -> standard (e.g. Sonnet) or heavy (only pure light/mini models excluded)
@@ -410,6 +454,9 @@ export async function routeTask({ text, botName, tier: forcedTier, allowances, c
 
       // Score driven by Moji's 3 parameters: (1) Allowance %, (2) Reset time, (3) Online $/1M Price
       let score = hr.percent;
+      if (acct.aiTest === 'failed') score -= 25;
+      if (acct.aiTest === 'passed') score += 8;
+      if (current?.instanceId === acct.instanceId && current.model === m.id) score += 4;
 
       // 2. Reset time: boost expiring 5h/weekly quotas ("use it or lose it"), pace long-resetting low pools
       const fiveH = acct.fiveHour;
@@ -437,6 +484,7 @@ export async function routeTask({ text, botName, tier: forcedTier, allowances, c
         model: m.id,
         modelLabel: m.label,
         modelTier: mt,
+        replyTest: acct.aiTest || null,
         headroomPercent: Number(hr.percent.toFixed(1)),
         pricePerMTokens: Number(price.perM.toFixed(3)),
         priceSource: price.source,
@@ -445,7 +493,14 @@ export async function routeTask({ text, botName, tier: forcedTier, allowances, c
     }
   }
 
-  candidates.sort((a, b) => b.score - a.score);
+  const sameModel = (c) => c.instanceId === current?.instanceId && c.model === current?.model;
+  const keepCurrent = (c) => continueChat && !retry && sameModel(c) && c.replyTest !== 'failed';
+  const tierDistance = (c) => Math.abs(need - TIER[c.modelTier]);
+  candidates.sort((a, b) =>
+    (retry ? Number(sameModel(a)) - Number(sameModel(b)) : 0) ||
+    tierDistance(a) - tierDistance(b) ||
+    Number(a.replyTest === 'failed') - Number(b.replyTest === 'failed') ||
+    Number(keepCurrent(b)) - Number(keepCurrent(a)) || b.score - a.score);
   return {
     ok: candidates.length > 0,
     classification: cls,
@@ -456,7 +511,7 @@ export async function routeTask({ text, botName, tier: forcedTier, allowances, c
       ageHours: catalog.fetchedAt ? Number(((Date.now() - catalog.fetchedAt) / 3600000).toFixed(1)) : null,
       models: Object.keys(catalog.models || {}).length
     },
-    note: candidates.length ? undefined : 'No account has enough headroom for this tier; wait for a reset or lower the tier.'
+    note: candidates.length ? undefined : 'No eligible account and model for the requested tier, context and quota.'
   };
 }
 
@@ -500,66 +555,47 @@ export async function autoRouteMessage({ botId, threadId, text, allowances } = {
   const ctx = getThreadContext(threadId, botId);
   const botName = ctx.botInfo.name;
 
-  // 1. Scheduled routines: keep on light without burning AI judge
-  const isRoutine = /^\[Scheduled routine\b/i.test(prompt) || /Trigger id:/i.test(prompt);
-  // 2. Short confirmations: keep current model (0 extra tokens) unless current account is low
-  const isQuickAck = prompt.length <= 40 && QUICK_ACK_RE.test(prompt);
-
   const policy = loadPolicy();
-  const curModelLow = String(ctx.botInfo.modelSelection?.model || '').toLowerCase();
-  const currentModelAvoided = Boolean(curModelLow && (policy.avoidModels || []).some((a) => curModelLow.includes(String(a).toLowerCase())));
-
-  if (isQuickAck && !ctx.lastTurnFailed && !currentModelAvoided) {
-    // Only check if current account is healthy (using cached allowances if available)
-    if (allowances && ctx.botInfo.modelSelection?.instanceId) {
-      const curAcct = (allowances.accounts || []).find((a) => a.instanceId === ctx.botInfo.modelSelection.instanceId);
-      const curMin = curAcct ? Math.min(...[curAcct.fiveHour?.remainingPercent, curAcct.weekly?.remainingPercent].filter(Number.isFinite)) : 100;
-      if (curMin >= policy.minHeadroomPercent) {
-        return { skipped: true, reason: 'quick confirmation (kept current model)' };
-      }
-    } else {
-      return { skipped: true, reason: 'quick confirmation (kept current model)' };
-    }
+  const current = ctx.botInfo.modelSelection;
+  const explicit = prompt.match(/(?:^|\s)#(light|standard|heavy)\b/i);
+  const continuation = QUICK_ACK_RE.test(prompt) || /^(?:do (?:it|that|the next (?:part|step))|keep going|try again|same (?:thing|error)|still (?:broken|fails?|failing))[.!?\s]*$/i.test(prompt);
+  const retry = ctx.lastTurnFailed && continuation;
+  const history = [...ctx.recentTurns].reverse().find((line) =>
+    line.startsWith('[user/') && !QUICK_ACK_RE.test(line.replace(/^\[[^\]]+\]\s*/, '')));
+  const previousTask = history?.replace(/^\[[^\]]+\]\s*/, '') || ctx.firstGoal;
+  const fallback = classifyTask(continuation && previousTask ? previousTask : prompt, policy);
+  const currentTier = current?.model && modelTier({ id: current.model, label: current.model }, policy);
+  let decided;
+  if (explicit) {
+    decided = { tier: explicit[1].toLowerCase(), reason: 'requested tier', judge: 'override' };
+  } else if (continuation && currentTier) {
+    decided = { tier: retry && TIER[fallback.tier] > TIER[currentTier] ? fallback.tier : currentTier,
+      reason: retry ? 'retry after failed turn' : 'continue this chat', judge: 'thread' };
+  } else if (fallback.confident || /^\[Scheduled routine\b/i.test(prompt)) {
+    decided = { tier: fallback.tier, reason: fallback.reasons.join(', '), judge: 'local' };
   }
-
-  let decided = null;
-  if (isRoutine) {
-    decided = { tier: 'light', reason: 'scheduled routine', judge: 'bypass:routine' };
-  } else if (/#heavy\b/i.test(prompt)) {
-    decided = { tier: 'heavy', reason: 'explicit #heavy tag', judge: 'override' };
-  } else if (/#light\b/i.test(prompt)) {
-    decided = { tier: 'light', reason: 'explicit #light tag', judge: 'override' };
-  } else if (/#standard\b/i.test(prompt)) {
-    decided = { tier: 'standard', reason: 'explicit #standard tag', judge: 'override' };
-  } else {
-    decided = await aiJudgeTask({
-      botInfo: ctx.botInfo,
-      firstGoal: ctx.firstGoal,
-      recentTurns: ctx.recentTurns,
-      prompt
-    });
-  }
-
+  const [availability, judgment] = await Promise.all([
+    allowances || currentAllowances(),
+    decided || aiJudgeTask({ ...ctx, prompt })
+  ]);
+  decided = judgment || { tier: fallback.tier, reason: fallback.reasons.join(', ') || 'normal task', judge: 'local' };
   const routed = await routeTask({
-    text: prompt,
-    botName,
-    tier: decided?.tier,
-    allowances,
-    policy,
-    contextTokens: ctx.contextTokens
+    text: prompt, botName, tier: decided.tier, allowances: availability, policy,
+    contextTokens: ctx.contextTokens, current, retry, continueChat: continuation
   });
-
-  if (!routed.ok || !routed.recommendation) {
-    return { skipped: true, reason: routed.note || 'no eligible route' };
-  }
-
+  if (!routed.ok) return { skipped: true, reason: routed.note };
   const rec = routed.recommendation;
-  const curSel = ctx.botInfo.modelSelection;
-  const alreadyOnTarget = curSel && curSel.instanceId === rec.instanceId && curSel.model === rec.model;
-
-  let applied = { ok: true, unchanged: true };
+  const alreadyOnTarget = current?.instanceId === rec.instanceId && current?.model === rec.model;
   if (!alreadyOnTarget) {
-    applied = await applyRoute(ctx.botInfo.id, rec, ctx.botInfo.threadId);
+    const tid = ctx.botInfo.threadId;
+    if (!tid) return { skipped: true, reason: 'chat not found' };
+    const target = HUB + '/api/bots/' + encodeURIComponent(ctx.botInfo.id) + '/tasks/' + encodeURIComponent(tid);
+    const res = await fetch(target, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ modelSelection: { instanceId: rec.instanceId, model: rec.model }, updateBotDefault: false, requireAvailableModel: true }),
+      signal: AbortSignal.timeout(2500)
+    });
+    if (!res.ok) return { skipped: true, reason: 'chat model switch returned HTTP ' + res.status };
   }
 
   const summary = {
@@ -574,7 +610,7 @@ export async function autoRouteMessage({ botId, threadId, text, allowances } = {
     modelLabel: rec.modelLabel,
     headroomPercent: rec.headroomPercent,
     pricePerMTokens: rec.pricePerMTokens,
-    switched: !alreadyOnTarget && !!applied?.ok,
+    switched: !alreadyOnTarget,
     ms: Date.now() - t0
   };
   recordRoute(summary);

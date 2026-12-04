@@ -239,7 +239,11 @@
     .ash-allowances th { text-align:left; }
     .ash-allowances td, .ash-allowances thead th:not(:first-child) { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
     .ash-allowances tbody th { overflow-wrap:anywhere; }
-    .ash-allowances .ash-reset { font-size:10.5px; color:#94a3b8; font-weight:400; line-height:1.3; margin-top:2px; }
+    .ash-allowances .ash-reset { font-size:11px; color:var(--color-ink-secondary,#94a3b8); font-weight:400; line-height:1.35; margin-top:3px; white-space:normal; }
+    .ash-earned-resets { margin:14px 6px 4px; font-size:12px; line-height:1.5; overflow-wrap:anywhere; }
+    .ash-earned-resets h3 { font-size:13px; margin:0 0 6px; }
+    .ash-earned-resets p { margin:5px 0; }
+    .ash-earned-resets ul { padding-left:20px; margin:4px 0 9px; }
     #ash-backdrop {
       position: fixed;
       inset: 0;
@@ -736,8 +740,62 @@
   let searchQuery = '';
   let pairInfo = null;
   let allowancesRefreshing = false;
+  const resetBalanceUrl = "/C:/Users/msafdari/AppData/Local/AIStudioHub/openmausbot-data/hub-codex-reset-meters.json";
+  let resetBalances = null;
+  let balanceRequest = null;
+  let balanceCheckedAt = 0;
 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  const earnedDateFormatter = new Intl.DateTimeFormat('en-US', {
+    month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric',
+    minute: '2-digit', timeZone: 'America/Toronto', timeZoneName: 'short',
+  });
+
+  function readableEarnedDate(value) {
+    const timestamp = Date.parse(value);
+    return Number.isFinite(timestamp) ? earnedDateFormatter.format(timestamp) : null;
+  }
+
+  function loadEarnedResets(force = false) {
+    if (!resetBalanceUrl.startsWith('/') || balanceRequest || (!force && Date.now() - balanceCheckedAt < 60000)) return;
+    balanceCheckedAt = Date.now();
+    balanceRequest = fetch(resetBalanceUrl, { cache: 'no-store', signal: AbortSignal.timeout(5500) })
+      .then(response => response.ok ? response.json() : null)
+      .then(result => { resetBalances = result; })
+      .catch(() => {})
+      .finally(() => {
+        balanceRequest = null;
+        if (backdrop.classList.contains('open') && activeTab === 'quotas') renderBody();
+      });
+  }
+
+  function renderEarnedResets(accounts) {
+    const data = resetBalances;
+    const recent = Number.isFinite(data?.observedAt) && Math.abs(Date.now() - data.observedAt) < 20 * 60 * 1000;
+    const rows = recent ? accounts.flatMap(account => {
+      const balance = data.accounts?.[account.instanceId];
+      if (!balance) return [];
+      const name = esc(account.displayName || account.instanceId);
+      if (balance.status !== 'reported' || !Number.isSafeInteger(balance.availableCount) || balance.availableCount < 0) {
+        return ['<p><strong>' + name + '</strong> · Balance unavailable</p>'];
+      }
+      const heading = '<p><strong>' + name + '</strong> · ' + balance.availableCount + ' available</p>';
+      const details = Array.isArray(balance.details) ? balance.details : [];
+      const dated = details.map(credit => {
+        const granted = readableEarnedDate(credit.grantedAt);
+        const expires = readableEarnedDate(credit.expiresAt);
+        const parts = [granted && 'Earned ' + esc(granted), expires && 'Expires ' + esc(expires)].filter(Boolean);
+        return parts.length ? '<li>' + parts.join(' · ') + '</li>' : '';
+      }).filter(Boolean);
+      if (dated.length && dated.length < balance.availableCount) dated.push('<li>Dates unavailable for the other resets</li>');
+      if (!dated.length && balance.availableCount > 0) return [heading + '<p>Reset dates unavailable</p>'];
+      return [heading + (dated.length ? '<ul>' + dated.join('') + '</ul>' : '')];
+    }) : [];
+    const status = balanceRequest ? 'Checking reset balances…' : 'Earned reset balances are unavailable.';
+    return '<section class="ash-earned-resets" aria-label="Earned Codex resets"><h3>Earned Codex resets</h3>' +
+      (rows.length ? rows.join('') : '<p>' + status + '</p>') + '</section>';
+  }
 
   function originPill(origin) {
     const o = String(origin || '').toLowerCase();
@@ -750,6 +808,7 @@
     activeTab = tabName;
     backdrop.querySelectorAll('.ash-tab').forEach((t) => t.classList.toggle('active', t.getAttribute('data-tab') === tabName));
     renderBody();
+    if (tabName === 'quotas') loadEarnedResets();
   }
 
   let routerState = null;
@@ -828,6 +887,7 @@
     } catch {} finally {
       allowancesRefreshing = false;
       if (backdrop.classList.contains('open')) renderBody();
+      if (backdrop.classList.contains('open') && activeTab === 'quotas') loadEarnedResets(force);
     }
   }
 
@@ -963,7 +1023,7 @@
         if (!Number.isFinite(w?.remainingPercent)) return '<span aria-label="Not reported">—</span>';
         const pct = Math.round(w.remainingPercent * 10) / 10 + '%' + (stale ? '*' : '');
         const reset = w.resetsAtEastern
-          ? '<div class="ash-reset">' + esc(w.resetsAtEastern.replace(/ ET$/, '')) + ' ET' + (w.resetsInHuman ? '<br>in ' + esc(w.resetsInHuman) : '') + '</div>'
+          ? '<div class="ash-reset">Resets ' + esc(w.resetsAtEastern) + '</div>'
           : '';
         return pct + reset;
       };
@@ -971,7 +1031,7 @@
         '<thead><tr><th scope="col">Account</th><th scope="col">5-hour left</th><th scope="col">Weekly left</th></tr></thead><tbody>' +
         accounts.map(account => '<tr><th scope="row">' + esc(account.displayName || account.instanceId) +
           '</th><td>' + cell(account, 'fiveHour') + '</td><td>' + cell(account, 'weekly') + '</td></tr>').join('') +
-        '</tbody></table>' : '<p>No allowances available.</p>';
+        '</tbody></table>' + renderEarnedResets(accounts) : '<p>No allowances available.</p>';
       return;
     }
 

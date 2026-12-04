@@ -895,7 +895,15 @@ export async function getUnifiedAccountAllowances({ ombBaseUrl = 'http://127.0.0
     const agyUpdatedMs = autoPilot?.agy?.updatedAt ? Date.parse(autoPilot.agy.updatedAt) : NaN;
     const agyIdeFresh = Number.isFinite(agyUpdatedMs) && (Date.now() - agyUpdatedMs) <= AGY_IDE_MAX_AGE_MS;
 
-    const providers = Array.isArray(planUsage?.providers) ? planUsage.providers : [];
+    const providers = Array.isArray(planUsage?.providers) ? [...planUsage.providers] : [];
+    const meteredIds = new Set(providers.map((provider) => provider.id));
+    for (const instance of instancesById.values()) {
+      // Plan sharing authenticates independently and does not publish quota windows here.
+      if (instance.snapshot?.chatgptPlan === true && instance.snapshot.authenticated === true &&
+          instance.enabled !== false && !meteredIds.has(instance.instanceId)) {
+        providers.push({ id: instance.instanceId, driver: 'codex', plan: 'ChatGPT plan', ok: true });
+      }
+    }
     const accounts = [];
     const disconnected = [];
 
@@ -903,7 +911,8 @@ export async function getUnifiedAccountAllowances({ ombBaseUrl = 'http://127.0.0
       const inst = instancesById.get(p.id);
       const email = inst?.snapshot?.account?.email || (p.id === 'antigravity' ? 'mina.khoshbazmf@gmail.com' : p.driver === 'codex' ? 'OpenAI / ChatGPT Plus' : null);
       const displayName = inst?.displayName || p.name || p.id;
-      const authenticated = p.ok === true || inst?.snapshot?.authenticated === true;
+      const authenticated = inst?.snapshot?.authenticated !== false &&
+        (p.ok === true || inst?.snapshot?.authenticated === true);
       const assignedBots = botsByInstance.get(p.id) || [];
 
       const fiveHour = normWindow(p.fiveHour, '5-hour');
@@ -991,6 +1000,12 @@ export async function getUnifiedAccountAllowances({ ombBaseUrl = 'http://127.0.0
         email,
         plan: p.plan || (p.driver === 'antigravity' ? (hasGemini4 ? 'Google AI Pro' : 'Free Tier') : null),
         authenticated,
+        access: inst?.access,
+        instanceObserved: Boolean(inst),
+        enabled: inst?.enabled,
+        providerState: inst?.snapshot?.state,
+        aiTest: inst?.aiTest,
+        aiTestError: inst?.aiTestError,
         error: p.error || null,
         hasGemini4: p.driver === 'antigravity' ? hasGemini4 : false,
         geminiSharedModels: p.driver === 'antigravity' ? geminiBucketModels : [],
@@ -1073,6 +1088,7 @@ export async function getUnifiedAccountAllowances({ ombBaseUrl = 'http://127.0.0
     const result = {
       ok: true,
       fetchedAt: planUsage?.fetchedAt || new Date().toISOString(),
+      observedAt: Date.now(), includesPlanAccounts: true,
       accounts,
       disconnected,
       routingAdvice: {
