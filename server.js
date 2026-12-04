@@ -31,6 +31,7 @@ import {
 import { applyPromptModelOverride, resumePendingOverrides } from './hub-model-override.mjs';
 import { isAllowed, isPublicPath, isRemoteRequest, issuePairCode, pairAttemptAllowed, redeemPairCode, renderPairPage } from './hub-auth.mjs';
 import { startWatchdog, getWatchdogStatus, getAttention, acknowledgeAttention, getDashboard, retryBotThread, runWatchdogOnce, setBotMode } from './hub-watchdog.mjs';
+import { createLiteBrowser } from './lite-browser.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -201,7 +202,10 @@ function restoreDataFromCloudDrive() {
   }
 }
 
+let cloudSyncRunning = false;
 async function syncDataToCloudDrive(forceDb = false) {
+  if (cloudSyncRunning) return; // a slow pass is still going: don't stack another on top
+  cloudSyncRunning = true;
   try {
     await fs.promises.mkdir(CLOUD_SYNC_DIR, { recursive: true });
     let fileCount = 0;
@@ -234,6 +238,8 @@ async function syncDataToCloudDrive(forceDb = false) {
     await fs.promises.writeFile(path.join(CLOUD_SYNC_DIR, 'sync-manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
   } catch (err) {
     console.warn('[Cloud Sync Backup Warning]', err.message);
+  } finally {
+    cloudSyncRunning = false;
   }
 }
 
@@ -634,6 +640,7 @@ function startLocalSseTap() {
 // ---------------------------------------------------------------------------
 // --- HUB-MOBILE-CDP-HELPERS-START ---
 const CDP_URL = process.env.CHROME_CDP_URL || 'http://127.0.0.1:9222';
+const liteBrowser = createLiteBrowser({ cdpUrl: CDP_URL });
 const MOBILE_SAFARI_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1';
 let mobileEmulSession = { active: false, width: 390, height: 780, targetId: null, timer: null, conn: null };
 let scrollCdpPool = { targetId: null, wsUrl: null, conn: null, idleTimer: null };
@@ -1223,6 +1230,77 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(errStatus, { 'Content-Type': 'application/json; charset=utf-8' });
       return res.end(errText);
     }
+
+    // --- HUB-LITE-BROWSER-START ---
+    // Lite phone mode: page structure as JSON instead of a JPEG video stream. See lite-browser.mjs.
+    if (pathname === '/lite' || pathname.startsWith('/api/hub/lite/')) {
+      const cookies = Object.fromEntries(
+        String(req.headers.cookie || '')
+          .split(';')
+          .map((c) => c.trim().split('='))
+          .filter((kv) => kv.length >= 2)
+          .map(([k, ...v]) => [k, v.join('=')])
+      );
+      const bearer = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+      const authed = !!masterToken && (cookies[cookieName] === masterToken || bearer === masterToken);
+      if (!authed) {
+        if (pathname === '/lite') {
+          res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8' });
+          return res.end('<meta name="viewport" content="width=device-width"><p style="font:16px system-ui;padding:24px">Not paired. Open your Hub pairing link (QR code) on this phone first, then come back to <b>/lite</b>.</p>');
+        }
+        return sendJson(res, 401, { ok: false, error: 'Not paired' });
+      }
+      try {
+        if (pathname === '/lite' && req.method === 'GET') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+          return fs.createReadStream(path.join(PUBLIC_DIR, 'lite.html')).pipe(res);
+        }
+        if (pathname === '/api/hub/lite/tabs' && req.method === 'GET') {
+          return sendJson(res, 200, { ok: true, tabs: await liteBrowser.tabs() });
+        }
+        if (pathname === '/api/hub/lite/snapshot' && req.method === 'GET') {
+          const snap = await liteBrowser.snapshot({
+            tabId: urlObj.searchParams.get('tab') || '',
+            since: urlObj.searchParams.get('since') || ''
+          });
+          return sendJson(res, 200, snap);
+        }
+        if (pathname === '/api/hub/lite/shot' && req.method === 'GET') {
+          const q = Number(urlObj.searchParams.get('q')) || 55;
+          const buf = await liteBrowser.screenshot({ tabId: urlObj.searchParams.get('tab') || '', quality: q, width: Number(urlObj.searchParams.get('w')) || 0 });
+          res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store', 'Content-Length': buf.length });
+          return res.end(buf);
+        }
+        if (pathname === '/api/hub/lite/act' && req.method === 'POST') {
+          const raw = await readBody(req);
+          if (raw.length > 262144) return sendJson(res, 413, { ok: false, error: 'Payload too large' });
+          let body;
+          try { body = JSON.parse(raw.toString('utf8') || '{}'); } catch { return sendJson(res, 400, { ok: false, error: 'Invalid JSON body' }); }
+          return sendJson(res, 200, await liteBrowser.act(body));
+        }
+        if (pathname === '/api/hub/lite/pointer' && req.method === 'POST') {
+          const raw = await readBody(req);
+          if (raw.length > 16384) return sendJson(res, 413, { ok: false, error: 'Payload too large' });
+          let body;
+          try { body = JSON.parse(raw.toString('utf8') || '{}'); } catch { return sendJson(res, 400, { ok: false, error: 'Invalid JSON body' }); }
+          return sendJson(res, 200, await liteBrowser.pointer(body));
+        }
+        if (pathname === '/api/hub/lite/tab' && req.method === 'POST') {
+          const raw = await readBody(req);
+          let body = {};
+          try { body = JSON.parse(raw.toString('utf8') || '{}'); } catch {}
+          if (body.id) {
+            await liteBrowser.activateTab(String(body.id));
+            return sendJson(res, 200, { ok: true, id: String(body.id) });
+          }
+          return sendJson(res, 200, { ok: true, ...(await liteBrowser.newTab(body.url ? String(body.url) : '')) });
+        }
+        return sendJson(res, 404, { ok: false, error: 'Unknown lite endpoint' });
+      } catch (e) {
+        return sendJson(res, 502, { ok: false, error: e.message || 'Lite browser error' });
+      }
+    }
+    // --- HUB-LITE-BROWSER-END ---
 
     // --- HUB-MOBILE-CDP-ROUTES-START ---
     // 1c. Mobile Browser CDP Helpers (Viewport Emulation + Quick Fill) — zero credential/body logging

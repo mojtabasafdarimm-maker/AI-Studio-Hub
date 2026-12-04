@@ -22,6 +22,11 @@
 * **Add to Home Screen (PWA):** Installs as a fullscreen, native-feeling mobile app with standalone display, custom app icon, and collapsible touch drawer navigation.
 * **6-Digit Mobile PIN Protection:** All remote connections without the pairing token are blocked behind a secure PIN authentication screen.
 
+### 3b. ⚡ Lite Browser Mode (fast phone control of the PC browser)
+* **No video stream:** Open **`/lite`** on your phone (or tap **⚡ Lite mode** in the browser panel). The Hub reads the PC page as text, links, buttons and form fields (a few KB) instead of streaming JPEG frames.
+* **Instant typing:** Fields are native phone inputs, so typing is local, and your phone's password manager can fill them. Tapping a button sends everything you typed plus the click in **one request** and returns the next page.
+* **Screen view fallback:** Tap 📷 for a single screenshot (tap on it to click) for captchas, maps or canvas content.
+
 ### 4. 🗂️ Universal Project Manager & File Attachments
 * **Cross-App Sync:** Discovers all projects and conversation threads across Antigravity, OpenAI Codex CLI, Codex Desktop, and VS Code.
 * **Native Windows Folder Picker:** Browse and select any folder on your machine with one click.

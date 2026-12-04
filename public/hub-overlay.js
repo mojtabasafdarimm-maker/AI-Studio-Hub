@@ -656,8 +656,37 @@
     #ash-chief-status .ash-cs-preview.warn {
       color: #fbbf24;
     }
+    #ash-lite-link {
+      display: none; position: fixed; z-index: 2147483000; right: 12px;
+      bottom: calc(84px + env(safe-area-inset-bottom)); padding: 10px 14px; border-radius: 999px;
+      background: #2f6df6; color: #fff; font: 600 14px/1 system-ui, -apple-system, sans-serif;
+      text-decoration: none; box-shadow: 0 4px 14px rgba(0,0,0,.25);
+    }
+    body:has([data-browser-surface]) #ash-lite-link { display: block; }
+    #ash-screen-link {
+      display: none; position: fixed; z-index: 2147483000; right: 12px;
+      bottom: calc(136px + env(safe-area-inset-bottom)); padding: 10px 14px; border-radius: 999px;
+      background: #0f766e; color: #fff; font: 600 14px/1 system-ui, -apple-system, sans-serif;
+      text-decoration: none; box-shadow: 0 4px 14px rgba(0,0,0,.25);
+    }
+    body:has([data-browser-surface]) #ash-screen-link { display: block; }
   `;
   document.head.appendChild(style);
+
+  // Fast text-mode alternative to the streamed browser view (see /lite, lite-browser.mjs)
+  const liteLink = document.createElement('a');
+  liteLink.id = 'ash-lite-link';
+  liteLink.href = '/lite';
+  liteLink.textContent = '⚡ Lite mode';
+  liteLink.title = 'Faster phone view: page as text and native fields instead of video';
+  document.body.appendChild(liteLink);
+  // Same PC screen, with a trackpad-style mouse pointer that clicks reliably (see /lite#screen)
+  const screenLink = document.createElement('a');
+  screenLink.id = 'ash-screen-link';
+  screenLink.href = '/lite#screen';
+  screenLink.textContent = '🖱 Screen';
+  screenLink.title = 'Live PC screen with a mouse pointer: drag to move it, tap to click';
+  document.body.appendChild(screenLink);
 
   const pill = document.createElement('div');
   pill.id = 'ash-pill';
