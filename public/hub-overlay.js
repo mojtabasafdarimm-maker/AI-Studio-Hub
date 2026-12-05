@@ -1013,24 +1013,40 @@
     if (activeTab === 'quotas') {
       const accounts = hubState.allowances?.accounts || [];
       window.__ashLastQuota = window.__ashLastQuota || {};
-      const cell = (account, key) => {
+      const cellFor = (ck, w) => {
         const cache = window.__ashLastQuota;
-        let w = account[key];
         let stale = false;
-        const ck = account.instanceId + ':' + key;
         if (Number.isFinite(w?.remainingPercent)) cache[ck] = { w, at: Date.now() };
         else if (cache[ck] && (!cache[ck].w.resetsAt || Date.parse(cache[ck].w.resetsAt) > Date.now())) { w = cache[ck].w; stale = true; }
-        if (!Number.isFinite(w?.remainingPercent)) return '<span aria-label="Not reported">—</span>';
+        if (!Number.isFinite(w?.remainingPercent)) return '<span aria-label="Not reported">\u2014</span>';
         const pct = Math.round(w.remainingPercent * 10) / 10 + '%' + (stale ? '*' : '');
         const reset = w.resetsAtEastern
           ? '<div class="ash-reset">Resets ' + esc(w.resetsAtEastern) + '</div>'
           : '';
         return pct + reset;
       };
+      const cell = (account, key) => cellFor(account.instanceId + ':' + key, account[key]);
+      const label = (name, email) => esc(name) + (email && /@/.test(email) ? '<div class="ash-reset">' + esc(email) + '</div>' : '');
+      const rows = accounts.map(account => {
+        const name = account.displayName || account.instanceId;
+        const isAgy = account.driver === 'antigravity' || /^antigravity/.test(String(account.instanceId || ''));
+        let html = '<tr><th scope="row">' + label(isAgy ? name + ' \u00b7 Gemini' : name, account.email) +
+          '</th><td>' + cell(account, 'fiveHour') + '</td><td>' + cell(account, 'weekly') + '</td></tr>';
+        // Antigravity reports Claude & GPT as a separate pool from Gemini; show it so the account is not read as fully used up.
+        for (const pool of Array.isArray(account.models) ? account.models : []) {
+          const wins = Array.isArray(pool.windows) ? pool.windows : [];
+          if (!wins.length) continue;
+          const five = wins.find(w => /5-hour|pool/i.test(String(w.label || '')));
+          const week = wins.find(w => /weekly/i.test(String(w.label || '')));
+          const key = account.instanceId + ':pool:' + pool.name;
+          html += '<tr><th scope="row" style="padding-left:18px; font-weight:500;">' + esc(name + ' \u00b7 ' + pool.name) +
+            '</th><td>' + cellFor(key + ':5h', five) + '</td><td>' + cellFor(key + ':wk', week) + '</td></tr>';
+        }
+        return html;
+      });
       body.innerHTML = accounts.length ? '<table class="ash-allowances" aria-label="Allowance remaining">' +
         '<thead><tr><th scope="col">Account</th><th scope="col">5-hour left</th><th scope="col">Weekly left</th></tr></thead><tbody>' +
-        accounts.map(account => '<tr><th scope="row">' + esc(account.displayName || account.instanceId) +
-          '</th><td>' + cell(account, 'fiveHour') + '</td><td>' + cell(account, 'weekly') + '</td></tr>').join('') +
+        rows.join('') +
         '</tbody></table>' + renderEarnedResets(accounts) : '<p>No allowances available.</p>';
       return;
     }
