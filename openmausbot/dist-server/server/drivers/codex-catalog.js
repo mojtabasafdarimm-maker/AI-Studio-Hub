@@ -21,7 +21,6 @@ export const STATIC_CODEX_MODELS = {
         { id: "gpt-5.6-luna", label: "GPT-5.6 Luna" },
         { id: "gpt-5.5", label: "GPT-5.5" },
         { id: "gpt-5.4", label: "GPT-5.4" },
-        { id: "gpt-5.4-mini", label: "GPT-5.4 Mini" },
         { id: "gpt-5.3-codex-spark", label: "GPT-5.3 Codex Spark" },
     ],
 };
@@ -150,7 +149,7 @@ export function readCodexAppServerModelCatalog(cli, env, timeoutMs = 8_000) {
                 const seen = new Set();
                 let defaultModel = null;
                 for (const row of models) {
-                    if (row.hidden === true || typeof row.id !== "string" || !MODEL_ID.test(row.id) || seen.has(row.id))
+                    if (row.hidden === true || typeof row.id !== "string" || !MODEL_ID.test(row.id) || row.id === "gpt-5.4-mini" || seen.has(row.id))
                         continue;
                     seen.add(row.id);
                     const label = typeof row.displayName === "string" && row.displayName.trim() ? row.displayName : row.id;

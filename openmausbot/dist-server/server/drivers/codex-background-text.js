@@ -15,7 +15,7 @@ export const CODEX_BACKGROUND_TIMEOUT_MS = 120_000;
 export const CODEX_BACKGROUND_MAX_CHARS = 200_000;
 const MAX_STDOUT_BYTES = 4_000_000;
 /** The smallest model the account lists (GPT-6 Luna is the catalog's "fast and affordable model"), at low effort. */
-export const CODEX_BACKGROUND_MODELS = ["gpt-6-luna", "gpt-5.6-luna", "gpt-5.4-mini"];
+export const CODEX_BACKGROUND_MODELS = ["gpt-6-luna", "gpt-5.6-luna"];
 export const CODEX_BACKGROUND_EFFORT = "low";
 const SMALL_MODEL = /(?:^|[-.])(?:luna|mini|nano)(?:$|[-.])/i;
 const providerOf = (id) => decodeCodexSelection(id).modelProvider ?? OFFICIAL_CODEX_PROVIDER;
