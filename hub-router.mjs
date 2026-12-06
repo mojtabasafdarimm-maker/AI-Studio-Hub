@@ -17,6 +17,13 @@ const POLICY_FILE = path.join(DATA_DIR, 'router-policy.json');
 const CATALOG_FILE = path.join(DATA_DIR, 'model-catalog.json');
 const STATE_FILE = path.join(DATA_DIR, 'router-state.json');
 const CATALOG_TTL_MS = 24 * 3600 * 1000;
+
+// GEMINI BAN (Moji, 2026-12-06): while the file <DATA_DIR>/GEMINI_BLOCKED exists, the Hub never routes to,
+// judges with, moves to, or restores onto any Gemini model or Google/Antigravity account.
+// To re-allow Gemini later: delete that file (and restore the *.bak-gemini-* backups if wanted).
+export const GEMINI_BLOCK_FILE = path.join(DATA_DIR, 'GEMINI_BLOCKED');
+export const geminiBlocked = () => fs.existsSync(GEMINI_BLOCK_FILE);
+export const isGeminiSel = (instanceId, model) => /^antigravity/i.test(String(instanceId || '')) || /gemini|orchestrator|neon|hydrogen/i.test(String(model || ''));
 const HUB = 'http://127.0.0.1:4747';
 const OMB = 'http://127.0.0.1:8799';
 
@@ -334,6 +341,7 @@ async function getAccessTokenForFile(tokenFile, signal) {
 
 export async function aiJudgeTask({ botInfo, firstGoal, recentTurns, prompt }) {
   const signal = AbortSignal.timeout(1500);
+  if (geminiBlocked()) return null; // Gemini banned: heuristic classifier only
   const tokens = listAntigravityTokens();
   if (!tokens.length) return null;
 
@@ -431,6 +439,7 @@ export async function routeTask({ text, botName, tier: forcedTier, allowances, c
         (acct.providerState && acct.providerState !== 'available')) continue;
     if (/sign in again|not (?:signed in|authenticated)|unauthenticated|invalid_grant|token.{0,24}expired/i.test([acct.error, acct.aiTestError].join(' '))) continue;
     if ((policy.avoidInstances || []).includes(acct.instanceId) || acct.access === 'api') continue;
+    if (geminiBlocked() && (acct.driver === 'antigravity' || isGeminiSel(acct.instanceId, ''))) continue;
     const key = `${acct.displayName} ${acct.instanceId} ${acct.email || ''}`.toLowerCase();
     let reserved = false;
     for (const [who, bots] of Object.entries(policy.reserveAccounts || {})) {
@@ -441,6 +450,7 @@ export async function routeTask({ text, botName, tier: forcedTier, allowances, c
     if (reserved) continue;
 
     for (const m of acct.availableModels || []) {
+      if (geminiBlocked() && isGeminiSel('', `${m.id} ${m.label}`)) continue;
       if (m.id === 'gemini-pro-orchestrator' || policy.avoidModels.some((a) => `${m.id} ${m.label}`.toLowerCase().includes(a))) continue;
       if (contextTokens > 0) {
         const catHit = catalog.models?.[slug(m.id)] || catalog.models?.[slug(m.label)];

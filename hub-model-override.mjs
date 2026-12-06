@@ -10,6 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR, OMB_DATA_DIR } from './hub-core.mjs';
+import { geminiBlocked, isGeminiSel } from './hub-router.mjs';
 
 const OMB = 'http://127.0.0.1:8799';
 const STATE_FILE = path.join(DATA_DIR, 'model-overrides.json');
@@ -34,7 +35,7 @@ const norm = (s) => String(s || '').toLowerCase()
   .trim();
 
 const FAMILIES = ['fable', 'opus', 'sonnet', 'flash', 'neon', 'argon', 'hydrogen', 'sol', 'astra', 'terra', 'luna', 'orchestrator', 'gpt oss'];
-const isBlockedModel = (id, label) => /carbon|haiku/i.test(`${id || ''} ${label || ''}`) || id === 'gemini-pro-orchestrator';
+const isBlockedModel = (id, label) => (geminiBlocked() && isGeminiSel('', `${id || ''} ${label || ''}`)) || /carbon|haiku/i.test(`${id || ''} ${label || ''}`) || id === 'gemini-pro-orchestrator';
 const VENDOR_DEFAULTS = { claude: 'claude-opus-5-5', gemini: 'gemini-4-neon', gpt: 'gpt-6.2-sol', codex: 'gpt-6.2-sol', chatgpt: 'gpt-6.2-sol' };
 
 function isVariant(label) { return /\(1m\)|· fast|\+priority/i.test(label); }
@@ -82,7 +83,7 @@ function buildAliases(accounts) {
       }
     }
   }
-  for (const [vendor, id] of Object.entries(VENDOR_DEFAULTS)) add(vendor, id, vendor, false);
+  for (const [vendor, id] of Object.entries(VENDOR_DEFAULTS)) if (!(geminiBlocked() && vendor === 'gemini')) add(vendor, id, vendor, false);
   return [...seen.values()].sort((a, b) => b.alias.length - a.alias.length);
 }
 
@@ -136,7 +137,7 @@ export function pickAccount(modelId, accounts, { currentInstanceId, text } = {})
     const names = [a.displayName, a.email && a.email.split('@')[0], a.email].filter(Boolean).map((s) => s.toLowerCase());
     return names.some((n) => n.length >= 4 && new RegExp(`(^|[^a-z0-9.])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`).test(lower));
   };
-  const cands = accounts.filter((a) => a.authenticated && (a.availableModels || []).some((m) => m.id === modelId));
+  const cands = accounts.filter((a) => !(geminiBlocked() && (a.driver === 'antigravity' || isGeminiSel(a.instanceId, modelId))) && a.authenticated && (a.availableModels || []).some((m) => m.id === modelId));
   if (!cands.length) return null;
   cands.sort((x, y) =>
     (hinted(y) - hinted(x)) ||
