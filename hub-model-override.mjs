@@ -33,7 +33,8 @@ const norm = (s) => String(s || '').toLowerCase()
   .replace(/\s+/g, ' ')
   .trim();
 
-const FAMILIES = ['fable', 'opus', 'sonnet', 'flash', 'neon', 'carbon', 'argon', 'hydrogen', 'sol', 'astra', 'terra', 'luna', 'orchestrator', 'gpt oss'];
+const FAMILIES = ['fable', 'opus', 'sonnet', 'flash', 'neon', 'argon', 'hydrogen', 'sol', 'astra', 'terra', 'luna', 'orchestrator', 'gpt oss'];
+const isBlockedModel = (id, label) => /carbon|haiku/i.test(`${id || ''} ${label || ''}`) || id === 'gemini-pro-orchestrator';
 const VENDOR_DEFAULTS = { claude: 'claude-opus-5-5', gemini: 'gemini-4-neon', gpt: 'gpt-6.2-sol', codex: 'gpt-6.2-sol', chatgpt: 'gpt-6.2-sol' };
 
 function isVariant(label) { return /\(1m\)|· fast|\+priority/i.test(label); }
@@ -58,6 +59,7 @@ function buildAliases(accounts) {
   };
   for (const acct of accounts) {
     for (const m of acct.availableModels || []) {
+      if (isBlockedModel(m.id, m.label)) continue;
       const label = m.label || m.id;
       const n = norm(label);
       add(n, m.id, label, true);
@@ -90,13 +92,24 @@ const WEAK = String.raw`(?:with|on|in)`;
 const UNAMBIGUOUS = new Set(['opus', 'sonnet', 'fable', 'orchestrator']);
 
 /** Returns {modelId, label, alias, accountHint} when the text names a model to run on, else null. */
+const NEGATED_PREFIX_RE = /(?:don'?t|do\s+not|never|not|no\b[^.!?,;\n]{0,40}?|should(?:n'?t|\s+not)|cannot|can'?t|won'?t|avoid|stop|without|remove|ban|disable)\s*$/i;
+
 export function detectModelRequest(text, accounts) {
   const raw = String(text || '');
   if (!raw.trim() || raw.length > 6000) return null;
   // Ignore quoted / code content.
   const t = ' ' + raw.replace(/```[\s\S]*?```/g, ' ').replace(/`[^`]*`/g, ' ').toLowerCase() + ' ';
   const aliases = buildAliases(accounts);
+  const unnegatedMatch = (re) => {
+    const m = re.exec(t);
+    if (!m) return false;
+    const before = t.slice(Math.max(0, m.index - 60), m.index + (m[0].match(/^\s|^[^a-z]/) ? 1 : 0));
+    const after = t.slice(m.index, m.index + m[0].length + 16);
+    if (/\b(?:carbon|haiku)\b/i.test(after)) return false;
+    return !NEGATED_PREFIX_RE.test(before);
+  };
   for (const a of aliases) {
+    if (isBlockedModel(a.modelId, a.label)) continue;
     const body = esc(a.alias);
     const strongRe = new RegExp(`(?:^|[^a-z])${STRONG}\\s+(?:the\\s+)?${body}(?![a-z0-9])`, 'i');
     const weakRe = new RegExp(`(?:^|[^a-z])${WEAK}\\s+(?:the\\s+)?${body}(?:\\s+model)?(?![a-z0-9])`, 'i');
@@ -104,7 +117,7 @@ export function detectModelRequest(text, accounts) {
     // "with/on <x>" only counts for full names and unmistakable Claude families;
     // everyday words (sol, luna, flash, neon, claude, gemini…) need "use/run on/switch to".
     const weakOk = a.specific || UNAMBIGUOUS.has(a.alias);
-    if (strongRe.test(t) || tagRe.test(t) || (weakOk && weakRe.test(t))) {
+    if (unnegatedMatch(strongRe) || tagRe.test(t) || (weakOk && unnegatedMatch(weakRe))) {
       return { modelId: a.modelId, label: a.label, alias: a.alias };
     }
   }

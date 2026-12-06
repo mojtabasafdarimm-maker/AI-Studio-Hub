@@ -8,25 +8,25 @@ Thresholds live in `%LOCALAPPDATA%\AIStudioHub\watchdog-config.json`.
 
 | Account | Instance ID | Plan | Use it for |
 |---|---|---|---|
-| **Mojtaba.mm** | `antigravity-803cef99-77bf-4686-b428-149233bd1050` | Google AI Pro | Default home for Gemini work. Heavy: `gemini-pro-orchestrator-neon`. Standard: `gemini-4-carbon`. Light: `gemini-3.8-flash`. |
+| **Mojtaba.mm** | `antigravity-803cef99-77bf-4686-b428-149233bd1050` | Google AI Pro | Default home for Gemini work. Heavy: `gemini-pro-orchestrator-neon`. Standard: `gemini-4-neon`. Light: `gemini-4-hydrogen` / `gemini-3.8-flash`. |
 | **Google Gemini (Antigravity)** (Mina) | `antigravity` | Google AI Pro (v1.4.3) | Always-on light watch work (`gemini-3.8-flash`), and second fallback. |
 | **mojtaba** (free) | `antigravity-78fdf303-92f9-41a2-bc00-5fc57f32c39c` | Free tier | Last-resort fallback only. No always-on or heavy bots. |
 | **Codex** | `codex` | ChatGPT Plus | **Reserved for GlenNeely.** Conserve weekly quota. |
 | **Claude** | `claude-4555334c-65b2-45bf-b8ac-49bb946b7364` | Claude subscription | Hub admin, thesis writing, khadang/Comet (Sonnet), Neely River engine. |
 
-Never assign `Argon` models unless Moji asks for them.
+Never assign `Argon`, `Carbon`, or `Haiku` models.
 
 ## Bots: home account and model
 
 | Bot | Work type | Home account / model | Tier |
 |---|---|---|---|
 | GlenNeely | NEoWave lead architect | Codex / `gpt-6.2-sol` | reserved |
-| GlenTween | NEoWave validation | Mojtaba.mm / `gemini-4-carbon` | standard |
+| GlenTween | NEoWave validation | Mojtaba.mm / `gemini-pro-orchestrator-neon` | heavy |
 | Neely River Engine Builder | Trading engine code | Claude / `claude-sonnet-5` | standard |
 | AKTUATE Lead | Web app project lead | Mojtaba.mm / `gemini-4-neon` | heavy |
 | AI Studio Hub Lead | Hub admin and code | Claude / `claude-opus-5-5` | heavy |
 | Thesis & Research Assistant | Long-form academic writing | Claude / `claude-opus-5-5` | heavy |
-| PhD & Defense Coordinator | Planning and coordination | Mojtaba.mm / `gemini-4-carbon` | standard |
+| PhD & Defense Coordinator | Planning and coordination | Mojtaba.mm / `gemini-4-neon` | standard |
 | khadang | Chief of Staff, routines, alerts | Claude / `claude-sonnet-5-5` | light |
 | Comet | Email, calendar, messages | Claude / `claude-sonnet-5-5` | light |
 | Conference & Career Scout | Scheduled web scouting | Mojtaba.mm / `gemini-3.8-flash` | light |
@@ -44,7 +44,7 @@ Never assign `Argon` models unless Moji asks for them.
 | Tier | 1st choice | 2nd | 3rd |
 |---|---|---|---|
 | heavy | Mojtaba.mm `gemini-pro-orchestrator-neon` | Mina `gemini-4-neon` | mojtaba `gemini-3.8-flash` |
-| standard | Mojtaba.mm `gemini-4-carbon` | Mina `gemini-4-carbon` | mojtaba `gemini-3.8-flash` |
+| standard | Mojtaba.mm `gemini-4-neon` | Mina `gemini-4-neon` | mojtaba `gemini-4-hydrogen` |
 | light | Mojtaba.mm `gemini-3.8-flash` | Mina `gemini-3.8-flash` | mojtaba `gemini-3.8-flash` |
 
 - **Restore:** the bot moves back to its home account once that account has **≥ 40%** left and at least 30 minutes have passed.

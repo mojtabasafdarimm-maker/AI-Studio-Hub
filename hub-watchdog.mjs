@@ -38,9 +38,9 @@ export const DEFAULT_WATCHDOG_CONFIG = {
       { instanceId: 'antigravity-78fdf303-92f9-41a2-bc00-5fc57f32c39c', model: 'gemini-3.8-flash' }
     ],
     standard: [
-      { instanceId: 'antigravity-803cef99-77bf-4686-b428-149233bd1050', model: 'gemini-4-carbon' },
-      { instanceId: 'antigravity', model: 'gemini-4-carbon' },
-      { instanceId: 'antigravity-78fdf303-92f9-41a2-bc00-5fc57f32c39c', model: 'gemini-3.8-flash' }
+      { instanceId: 'antigravity-803cef99-77bf-4686-b428-149233bd1050', model: 'gemini-4-neon' },
+      { instanceId: 'antigravity', model: 'gemini-4-neon' },
+      { instanceId: 'antigravity-78fdf303-92f9-41a2-bc00-5fc57f32c39c', model: 'gemini-4-hydrogen' }
     ],
     light: [
       { instanceId: 'antigravity-803cef99-77bf-4686-b428-149233bd1050', model: 'gemini-3.8-flash' },
@@ -153,6 +153,12 @@ async function quotaGuard(state, cfg, bots, allowances, policy) {
       continue;
     }
 
+    // Never restore back onto a retired/blocked model (e.g. Carbon or Haiku).
+    if (rec && (/carbon|haiku/i.test(rec.from?.model || '') || rec.from?.model === 'gemini-pro-orchestrator')) {
+      delete state.moves[bot.id];
+      continue;
+    }
+
     // Restore when the original account has recovered.
     if (rec) {
       const origHead = headroomFor(accounts.get(rec.from.instanceId), rec.from.model);
@@ -192,7 +198,7 @@ async function quotaGuard(state, cfg, bots, allowances, policy) {
     const chain = (cfg.fallbacks?.[tier] || cfg.fallbacks?.standard || []).filter((c) => c.instanceId !== sel.instanceId);
     const avoid = (policy.avoidModels || []).map((m) => String(m).toLowerCase());
     const target = chain
-      .filter((c) => !avoid.some((a) => c.model.toLowerCase().includes(a)))
+      .filter((c) => !/carbon|haiku/i.test(c.model) && c.model !== 'gemini-pro-orchestrator' && !avoid.some((a) => c.model.toLowerCase().includes(a)))
       .map((c) => ({ ...c, head: headroomFor(accounts.get(c.instanceId), c.model) }))
       .find((c) => c.head !== null && c.head >= cfg.minTargetPercent && accounts.get(c.instanceId)?.authenticated !== false);
 

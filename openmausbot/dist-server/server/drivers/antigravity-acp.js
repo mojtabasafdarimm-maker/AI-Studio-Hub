@@ -587,10 +587,11 @@ export function catalogFromAntigravityConfigOptions(configOptions, fallbackDefau
     const model = Array.isArray(configOptions)
         ? configOptions.find((option) => option?.id === "model" && option?.type === "select")
         : null;
-    const options = modelOptions(model?.options);
+    const options = modelOptions(model?.options).filter((option) => !/carbon/i.test(`${option.id} ${option.label}`) && option.id !== "gemini-pro-orchestrator");
     if (!options.length)
         return null;
-    const current = typeof model?.currentValue === "string" ? model.currentValue : "";
+    const rawCurrent = typeof model?.currentValue === "string" ? model.currentValue : "";
+    const current = !/carbon/i.test(rawCurrent) && rawCurrent !== "gemini-pro-orchestrator" && options.some((option) => option.id === rawCurrent) ? rawCurrent : "";
     const defaultModel = options.some((option) => option.id === fallbackDefault) ? fallbackDefault : current || options[0].id;
     const selectedModel = current || defaultModel;
     const variants = acpVariantOption({ configOptions })?.options;

@@ -918,7 +918,9 @@ export async function getUnifiedAccountAllowances({ ombBaseUrl = 'http://127.0.0
       const fiveHour = normWindow(p.fiveHour, '5-hour');
       const weekly = normWindow(p.weekly, 'Weekly');
 
-      const availOpts = (inst?.models?.options || []).map((o) => ({ id: o.id, label: o.label }));
+      const availOpts = (inst?.models?.options || [])
+        .filter((o) => !/carbon|haiku/i.test(`${o.id || ''} ${o.label || ''}`) && o.id !== 'gemini-pro-orchestrator')
+        .map((o) => ({ id: o.id, label: o.label }));
       const availLabels = availOpts.map((o) => o.label);
       const geminiBucketModels = availLabels.filter((l) => (/gemini/i.test(l) && !/argon/i.test(l)) || /orchestrator \(neon\)/i.test(l));
       const argonBucketModels = availLabels.filter((l) => /argon|orchestrator \(argon\)/i.test(l));

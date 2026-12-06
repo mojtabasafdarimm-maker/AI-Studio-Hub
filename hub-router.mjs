@@ -26,10 +26,10 @@ export const DEFAULT_POLICY = {
   minHeadroomPercent: 12,
   modelTiers: [
     { match: 'opus|neon|orchestrator|argon|gpt-6\\.2-sol|gpt-5\\.5|sol$', tier: 'heavy' },
-    { match: 'sonnet|carbon|gpt-oss|gpt-6-luna|luna|pro', tier: 'standard' },
+    { match: 'sonnet|gpt-oss|gpt-6-luna|luna|pro', tier: 'standard' },
     { match: 'flash|hydrogen|mini|lite', tier: 'light' }
   ],
-  avoidModels: ['argon', 'gpt-oss'], // Do not assign Argon or low-capacity/128k gpt-oss unless explicitly requested
+  avoidModels: ['argon', 'carbon', 'haiku', 'gpt-oss'], // Never assign Argon, Carbon, Haiku, or low-capacity/128k gpt-oss
   avoidInstances: ['claudeApi'], // Never spend pay-per-token API credits automatically; use subscriptions only
   reserveAccounts: { codex: ['GlenNeely'] },
   fallbackPricePerM: { light: 0.4, standard: 4, heavy: 12 },
@@ -53,7 +53,9 @@ export function loadPolicy() {
       fs.writeFileSync(POLICY_FILE, JSON.stringify(DEFAULT_POLICY, null, 2), 'utf8');
       return DEFAULT_POLICY;
     }
-    return { ...DEFAULT_POLICY, ...JSON.parse(fs.readFileSync(POLICY_FILE, 'utf8')) };
+    const loaded = JSON.parse(fs.readFileSync(POLICY_FILE, 'utf8'));
+    const avoidModels = [...new Set([...(DEFAULT_POLICY.avoidModels || []), ...(loaded.avoidModels || [])])];
+    return { ...DEFAULT_POLICY, ...loaded, avoidModels };
   } catch {
     return DEFAULT_POLICY;
   }
@@ -439,7 +441,7 @@ export async function routeTask({ text, botName, tier: forcedTier, allowances, c
     if (reserved) continue;
 
     for (const m of acct.availableModels || []) {
-      if (policy.avoidModels.some((a) => `${m.id} ${m.label}`.toLowerCase().includes(a))) continue;
+      if (m.id === 'gemini-pro-orchestrator' || policy.avoidModels.some((a) => `${m.id} ${m.label}`.toLowerCase().includes(a))) continue;
       if (contextTokens > 0) {
         const catHit = catalog.models?.[slug(m.id)] || catalog.models?.[slug(m.label)];
         if (catHit?.ctx && catHit.ctx < contextTokens + Math.max(4096, Math.ceil(String(text || '').length / 3))) continue;
