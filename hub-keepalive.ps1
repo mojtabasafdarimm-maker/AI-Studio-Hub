@@ -8,6 +8,17 @@ $dataDir = Join-Path $env:LOCALAPPDATA 'AIStudioHub'
 $log     = Join-Path $dataDir 'hub-run.log'
 $events  = Join-Path $dataDir 'hub-keepalive.log'
 
+# Telegram relay: start it if it is set up and not running.
+$tgDir = Join-Path $dataDir 'telegram'
+if ((Test-Path (Join-Path $tgDir 'config.json')) -and -not (Get-NetTCPConnection -LocalPort 4749 -State Listen)) {
+  $tgNode = (Get-Command node).Source
+  if (-not $tgNode) { $tgNode = 'C:\Program Files
+odejs
+ode.exe' }
+  Start-Process -FilePath $tgNode -ArgumentList 'telegram-bridge.mjs' -WorkingDirectory $hubDir -WindowStyle Hidden `
+    -RedirectStandardOutput (Join-Path $tgDir 'bridge.log') -RedirectStandardError (Join-Path $tgDir 'bridge.err.log')
+}
+
 if (Get-NetTCPConnection -LocalPort $port -State Listen) { exit 0 }
 
 # A Hub that was started under a minute ago may still be booting: leave it alone.
