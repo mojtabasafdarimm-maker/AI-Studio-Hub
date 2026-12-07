@@ -240,6 +240,19 @@
     .ash-allowances td, .ash-allowances thead th:not(:first-child) { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
     .ash-allowances tbody th { overflow-wrap:anywhere; }
     .ash-allowances .ash-reset { font-size:11px; color:var(--color-ink-secondary,#94a3b8); font-weight:400; line-height:1.35; margin-top:3px; white-space:normal; }
+    .ash-allowances tr.ash-account-off th, .ash-allowances tr.ash-account-off td:not(:last-child) { opacity:0.52; }
+    .ash-off-tag { display:inline-block; margin-left:6px; padding:1px 6px; border-radius:999px; font-size:10px; font-weight:600; background:rgba(248,113,113,.18); color:#fca5a5; vertical-align:middle; }
+    .ash-switch { position:relative; display:inline-flex; align-items:center; cursor:pointer; vertical-align:middle; }
+    .ash-switch input { position:absolute; opacity:0; width:1px; height:1px; }
+    .ash-switch-track { width:36px; height:20px; border-radius:999px; background:rgba(148,163,184,.35); position:relative; transition:background .15s ease; display:inline-block; }
+    .ash-switch-track::after { content:''; position:absolute; top:2px; left:2px; width:16px; height:16px; border-radius:50%; background:#fff; transition:transform .15s ease; box-shadow:0 1px 2px rgba(0,0,0,.35); }
+    .ash-switch input:checked + .ash-switch-track { background:#10b981; }
+    .ash-switch input:checked + .ash-switch-track::after { transform:translateX(16px); }
+    .ash-switch input:focus-visible + .ash-switch-track { outline:2px solid #38bdf8; outline-offset:2px; }
+    .ash-switch input:disabled + .ash-switch-track { opacity:.45; cursor:not-allowed; }
+    .ash-access-status { font-size:12px; color:#94a3b8; margin:0 0 8px; padding:6px 10px; border-radius:8px; background:rgba(148,163,184,.12); }
+    .ash-access-status:empty { display:none; }
+    .ash-access-status.error { color:#fca5a5; background:rgba(248,113,113,.15); }
     .ash-earned-resets { margin:14px 6px 4px; font-size:12px; line-height:1.5; overflow-wrap:anywhere; }
     .ash-earned-resets h3 { font-size:13px; margin:0 0 6px; }
     .ash-earned-resets p { margin:5px 0; }
@@ -742,6 +755,7 @@
   let allowancesRefreshing = false;
   let accountAccessSaving = false;
   let accountAccessMessage = '';
+  let accountAccessError = false;
   const resetBalanceUrl = "/C:/Users/msafdari/AppData/Local/AIStudioHub/openmausbot-data/hub-codex-reset-meters.json";
   let resetBalances = null;
   let balanceRequest = null;
@@ -1015,7 +1029,16 @@
     if (activeTab === 'quotas') {
       const allowances = hubState.allowances || {};
       const disabledAccounts = new Set(allowances.disabledAccounts || []);
-      const accounts = [...(allowances.accounts || []), ...(allowances.disconnected || []), ...(allowances.unmetered || [])];
+      const isCustomId = (id) => /-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id || ''));
+      const seenIds = new Set();
+      const extraDisconnected = (allowances.disconnected || []).filter((a) =>
+        Boolean(a.email) || (a.assignedBots && a.assignedBots.length > 0) || isCustomId(a.instanceId) || disabledAccounts.has(a.instanceId)
+      );
+      const accounts = [...(allowances.accounts || []), ...(allowances.unmetered || []), ...extraDisconnected].filter((a) => {
+        if (!a?.instanceId || seenIds.has(a.instanceId)) return false;
+        seenIds.add(a.instanceId);
+        return true;
+      });
       window.__ashLastQuota = window.__ashLastQuota || {};
       const cellFor = (ck, w) => {
         const cache = window.__ashLastQuota;
@@ -1034,12 +1057,16 @@
       const rows = accounts.map(account => {
         const name = account.displayName || account.instanceId;
         const isAgy = account.driver === 'antigravity' || /^antigravity/.test(String(account.instanceId || ''));
-        let html = '<tr><th scope="row">' + label(isAgy ? name + ' \u00b7 Gemini' : name, account.email) +
+        const isOff = disabledAccounts.has(account.instanceId);
+        const offBadge = isOff ? '<span class="ash-off-tag">Off for Hub</span>' : '';
+        let html = '<tr' + (isOff ? ' class="ash-account-off"' : '') + '><th scope="row">' + label(isAgy ? name + ' \u00b7 Gemini' : name, account.email) + offBadge +
           '</th><td>' + cell(account, 'fiveHour') + '</td><td>' + cell(account, 'weekly') +
-          '</td><td><input type="checkbox" data-hub-account="' + esc(account.instanceId) +
+          '</td><td><label class="ash-switch" title="' + (isOff ? 'Turn Hub access on' : 'Turn Hub access off (keeps account signed in)') + '">' +
+          '<input type="checkbox" data-hub-account="' + esc(account.instanceId) +
           '" aria-label="Allow Hub to use ' + esc(name) + '"' +
-          (disabledAccounts.has(account.instanceId) ? '' : ' checked') +
-          (accountAccessSaving || !allowances.disabledAccounts ? ' disabled' : '') + '></td></tr>';
+          (isOff ? '' : ' checked') +
+          (accountAccessSaving || !Array.isArray(allowances.disabledAccounts) ? ' disabled' : '') +
+          '><span class="ash-switch-track"></span></label></td></tr>';
         // Antigravity reports Claude & GPT as a separate pool from Gemini; show it so the account is not read as fully used up.
         for (const pool of Array.isArray(account.models) ? account.models : []) {
           const wins = Array.isArray(pool.windows) ? pool.windows : [];
@@ -1047,12 +1074,12 @@
           const five = wins.find(w => /5-hour|pool/i.test(String(w.label || '')));
           const week = wins.find(w => /weekly/i.test(String(w.label || '')));
           const key = account.instanceId + ':pool:' + pool.name;
-          html += '<tr><th scope="row" style="padding-left:18px; font-weight:500;">' + esc(name + ' \u00b7 ' + pool.name) +
+          html += '<tr' + (isOff ? ' class="ash-account-off"' : '') + '><th scope="row" style="padding-left:18px; font-weight:500;">' + esc(name + ' \u00b7 ' + pool.name) +
             '</th><td>' + cellFor(key + ':5h', five) + '</td><td>' + cellFor(key + ':wk', week) + '</td><td></td></tr>';
         }
         return html;
       });
-      body.innerHTML = '<div role="status">' + esc(accountAccessMessage) + '</div>' +
+      body.innerHTML = '<div role="status" class="ash-access-status' + (accountAccessError ? ' error' : '') + '">' + esc(accountAccessMessage) + '</div>' +
         (accounts.length ? '<table class="ash-allowances" aria-label="Allowance remaining">' +
         '<thead><tr><th scope="col">Account</th><th scope="col">5-hour left</th><th scope="col">Weekly left</th><th scope="col">Allow Hub</th></tr></thead><tbody>' +
         rows.join('') +
@@ -1254,7 +1281,8 @@
     const instanceId = input.dataset.hubAccount;
     const allowed = input.checked;
     accountAccessSaving = true;
-    accountAccessMessage = 'Saving account access?';
+    accountAccessError = false;
+    accountAccessMessage = 'Saving account access\u2026';
     renderBody();
     try {
       const response = await fetch('/api/hub/account-access', {
@@ -1265,12 +1293,23 @@
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Could not save account access.');
-      const disabled = new Set(hubState.allowances.disabledAccounts);
-      if (allowed) disabled.delete(instanceId);
-      else disabled.add(instanceId);
-      hubState.allowances.disabledAccounts = [...disabled];
-      accountAccessMessage = allowed ? 'Hub access turned on.' : 'Hub access turned off for new runs.';
+      if (hubState?.allowances) {
+        if (Array.isArray(result.disabledAccounts)) {
+          hubState.allowances.disabledAccounts = result.disabledAccounts;
+        } else {
+          const disabled = new Set(hubState.allowances.disabledAccounts || []);
+          if (allowed) disabled.delete(instanceId);
+          else disabled.add(instanceId);
+          hubState.allowances.disabledAccounts = [...disabled];
+        }
+      }
+      accountAccessError = false;
+      accountAccessMessage = allowed
+        ? 'Hub access turned on for this account.'
+        : 'Hub access turned off for new runs (account stays signed in).';
+      loadRouterState();
     } catch (error) {
+      accountAccessError = true;
       accountAccessMessage = error.message;
     } finally {
       accountAccessSaving = false;

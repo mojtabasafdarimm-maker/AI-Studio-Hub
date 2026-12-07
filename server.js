@@ -32,7 +32,7 @@ import {
 import { applyPromptModelOverride, resumePendingOverrides } from './hub-model-override.mjs';
 import { isAllowed, isPublicPath, isRemoteRequest, issuePairCode, pairAttemptAllowed, redeemPairCode, renderPairPage } from './hub-auth.mjs';
 import { startWatchdog, getWatchdogStatus, getAttention, acknowledgeAttention, getDashboard, retryBotThread, runWatchdogOnce, setBotMode } from './hub-watchdog.mjs';
-import { hubAccountDisabledMessage, isHubAccountAllowed, setHubAccountAllowed } from './openmausbot/dist-server/hub-account-policy.mjs';
+import { disabledHubAccounts, hubAccountDisabledMessage, isHubAccountAllowed, setHubAccountAllowed } from './openmausbot/dist-server/hub-account-policy.mjs';
 import { createLiteBrowser } from './lite-browser.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1703,25 +1703,37 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, data);
     }
 
+    if (pathname === '/api/hub/account-access' && req.method === 'GET') {
+      return sendJson(res, 200, { ok: true, disabledAccounts: disabledHubAccounts(HUB_ACCOUNT_POLICY_FILE) });
+    }
+
     if (pathname === '/api/hub/account-access' && req.method === 'POST') {
       if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
         return sendJson(res, 415, { ok: false, error: 'JSON is required.' });
       }
-      const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+      let body;
+      try {
+        body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+      } catch {
+        return sendJson(res, 400, { ok: false, error: 'Invalid JSON body.' });
+      }
       if (typeof body?.instanceId !== 'string' || typeof body.allowed !== 'boolean') {
         return sendJson(res, 400, { ok: false, error: 'An account and an on/off value are required.' });
       }
-      const response = await fetch(`http://127.0.0.1:${OMB_PORT}/api/instances`, {
-        headers: masterToken ? { Authorization: `Bearer ${masterToken}` } : {},
-        signal: AbortSignal.timeout(8000)
-      });
-      if (!response.ok) return sendJson(res, 502, { ok: false, error: 'Could not verify the account.' });
-      const { instances } = await response.json();
-      if (!instances?.some(instance => instance.instanceId === body.instanceId)) {
-        return sendJson(res, 404, { ok: false, error: 'Account not found.' });
+      const currentDisabled = disabledHubAccounts(HUB_ACCOUNT_POLICY_FILE);
+      if (!(body.allowed && currentDisabled.includes(body.instanceId))) {
+        const response = await fetch(`http://127.0.0.1:${OMB_PORT}/api/instances`, {
+          headers: masterToken ? { Authorization: `Bearer ${masterToken}` } : {},
+          signal: AbortSignal.timeout(8000)
+        });
+        if (!response.ok) return sendJson(res, 502, { ok: false, error: 'Could not verify the account.' });
+        const { instances } = await response.json();
+        if (!instances?.some(instance => instance.instanceId === body.instanceId)) {
+          return sendJson(res, 404, { ok: false, error: 'Account not found.' });
+        }
       }
-      setHubAccountAllowed(HUB_ACCOUNT_POLICY_FILE, body.instanceId, body.allowed);
-      return sendJson(res, 200, { ok: true, instanceId: body.instanceId, allowed: body.allowed });
+      const disabledAccounts = setHubAccountAllowed(HUB_ACCOUNT_POLICY_FILE, body.instanceId, body.allowed);
+      return sendJson(res, 200, { ok: true, instanceId: body.instanceId, allowed: body.allowed, disabledAccounts });
     }
 
     // 2c. Switch any bot's active account / model (for Chief of Staff smart allowance routing)

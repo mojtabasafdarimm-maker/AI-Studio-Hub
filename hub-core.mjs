@@ -912,10 +912,18 @@ function accountRoutingAdvice(accounts) {
 export async function getUnifiedAccountAllowances(options) {
   const data = await getAccountAllowances(options);
   const disabledAccounts = disabledHubAccounts(HUB_ACCOUNT_POLICY_FILE);
+  const disabledSet = new Set(disabledAccounts);
+  const mark = (list) => (Array.isArray(list) ? list : []).map((a) => ({ ...a, hubAllowed: !disabledSet.has(a.instanceId) }));
+  const accounts = mark(data.accounts);
+  const disconnected = mark(data.disconnected);
+  const unmetered = mark(data.unmetered);
   return {
     ...data,
+    accounts,
+    disconnected,
+    unmetered,
     disabledAccounts,
-    routingAdvice: accountRoutingAdvice(data.accounts.filter(account => !disabledAccounts.includes(account.instanceId)))
+    routingAdvice: accountRoutingAdvice(accounts.filter((account) => account.hubAllowed))
   };
 }
 
@@ -1096,11 +1104,17 @@ async function getAccountAllowances({ ombBaseUrl = 'http://127.0.0.1:8799', refr
       else disconnected.push(entry);
     }
 
+    const isCustomInstance = (id) => /-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id || ''));
     const unmetered = [...instancesById.values()]
-      .filter(instance => !providers.some(provider => provider.id === instance.instanceId))
+      .filter(instance =>
+        !providers.some(provider => provider.id === instance.instanceId) &&
+        (instance.snapshot?.authenticated === true || isCustomInstance(instance.instanceId))
+      )
       .map(instance => ({
         instanceId: instance.instanceId,
         displayName: instance.displayName,
+        driver: instance.driverKind,
+        authenticated: Boolean(instance.snapshot?.authenticated),
         email: instance.snapshot?.account?.email
       }));
 

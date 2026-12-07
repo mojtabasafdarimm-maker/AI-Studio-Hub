@@ -500,7 +500,13 @@ export async function getDashboard() {
   });
   try { rt?.close(); } catch {}
   try { msgs?.close(); } catch {}
-  return { ok: true, at: new Date().toISOString(), bots: out, attention, accounts: attention.accounts };
+  const disabledSet = new Set(disabledHubAccounts(HUB_ACCOUNT_POLICY_FILE));
+  const dashAccounts = (attention.accounts?.length ? attention.accounts : (allowances.accounts || []).map((a) => ({
+    displayName: a.displayName, instanceId: a.instanceId, headroom: headroomFor(a),
+    fiveHour: a.fiveHour?.remainingPercent ?? null, weekly: a.weekly?.remainingPercent ?? null,
+    weeklyResets: a.weekly?.resetsAtEastern || null, bots: (a.assignedBots || []).map((b) => b.name)
+  }))).map((a) => ({ ...a, hubAllowed: !disabledSet.has(a.instanceId) }));
+  return { ok: true, at: new Date().toISOString(), bots: out, attention, accounts: dashAccounts, disabledAccounts: [...disabledSet] };
 }
 
 /** Retry: post a short follow-up into the bot's thread, exactly like typing it in the app. */
@@ -531,7 +537,8 @@ export async function setBotMode(botId, mode) {
     if (rec) {
       const bots = (await getJson(`http://127.0.0.1:${ctx.ombPort}/api/bots`)).bots || [];
       const bot = bots.find((b) => b.id === botId);
-      if (bot) { await patchBotModel(bot, rec.from); restored = true; }
+      const disabledSet = new Set(disabledHubAccounts(HUB_ACCOUNT_POLICY_FILE));
+      if (bot && !disabledSet.has(rec.from?.instanceId)) { await patchBotModel(bot, rec.from); restored = true; }
       delete state.moves[botId];
       saveState(state);
     }

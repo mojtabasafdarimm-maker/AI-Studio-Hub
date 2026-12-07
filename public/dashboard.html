@@ -102,12 +102,19 @@ section{scroll-margin-top:70px}
         </div>`).join('') + (items.length > 3 ? `<button type="button" class="more" id="toggleAll">${showAll ? 'Show fewer' : 'Show all ' + items.length}</button>` : '')
       : '<div class="card empty">Nothing needs you right now. ✓</div>';
 
-    const accts = (d.accounts || []).map((a) => `
-      <div class="card" aria-label="${esc(a.displayName)}: ${pct(a.headroom)} left">
-        <div class="row"><span class="grow">${esc(a.displayName)}</span><span class="num">${pct(a.headroom)}</span></div>
+    const accts = (d.accounts || []).map((a) => {
+      const allowed = a.hubAllowed !== false;
+      return `
+      <div class="card" style="${allowed ? '' : 'opacity:.6'}" aria-label="${esc(a.displayName)}: ${pct(a.headroom)} left">
+        <div class="row">
+          <span class="grow">${esc(a.displayName)}${allowed ? '' : ' <span class="muted">(Off for Hub)</span>'}</span>
+          <span class="num">${pct(a.headroom)}</span>
+          <button type="button" data-hub-acct="${esc(a.instanceId)}" data-allow="${allowed ? '0' : '1'}" aria-label="${esc(a.displayName)} Hub access is ${allowed ? 'on' : 'off'}. Tap to turn ${allowed ? 'off' : 'on'}">${allowed ? 'Hub On' : 'Hub Off'}</button>
+        </div>
         <div class="bar"><i style="width:${Math.max(0, Math.min(100, a.headroom ?? 0))}%;background:${barColor(a.headroom)}"></i></div>
         <div class="muted">${a.bots?.length ? esc(a.bots.join(', ')) : 'No bots'}${a.weeklyResets ? ` · week resets ${esc(a.weeklyResets.replace(/^\w+ /, ''))}` : ''}</div>
-      </div>`).join('');
+      </div>`;
+    }).join('');
 
     const order = { 'needs-you': 0, failed: 1, running: 2, idle: 3 };
     const bots = [...d.bots].sort((a, b) => (order[a.status] - order[b.status]) || ((b.lastActivityAt || 0) - (a.lastActivityAt || 0))).map((b) => `
@@ -149,7 +156,21 @@ section{scroll-margin-top:70px}
     const ack = ev.target.closest('[data-ack]');
     const retry = ev.target.closest('[data-retry]');
     const mode = ev.target.closest('[data-mode]');
+    const hubAcct = ev.target.closest('[data-hub-acct]');
     if (ev.target.closest('#toggleAll')) { showAll = !showAll; render(last); return; }
+    if (hubAcct) {
+      const allowed = hubAcct.dataset.allow === '1';
+      hubAcct.disabled = true;
+      try {
+        await api('/api/hub/account-access', { method: 'POST', body: JSON.stringify({ instanceId: hubAcct.dataset.hubAcct, allowed }) });
+        toast(allowed ? 'Hub access turned on' : 'Hub access turned off (account stays signed in)');
+        load();
+      } catch (e) {
+        hubAcct.disabled = false;
+        toast('Could not update account: ' + e.message);
+      }
+      return;
+    }
     if (mode) {
       mode.disabled = true;
       try { await api('/api/hub/bot-mode', { method: 'POST', body: JSON.stringify({ botId: mode.dataset.mode, mode: mode.dataset.to }) }); toast('Set to ' + mode.dataset.to); load(); }
