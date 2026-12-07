@@ -1,3 +1,4 @@
+import { disabledHubAccounts } from './openmausbot/dist-server/hub-account-policy.mjs';
 // hub-watchdog.mjs — Free (no model calls) background guard for AI Studio Hub.
 //
 // Every few minutes it:
@@ -12,7 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { DATA_DIR, OMB_DATA_DIR } from './hub-core.mjs';
+import { DATA_DIR, HUB_ACCOUNT_POLICY_FILE, OMB_DATA_DIR } from './hub-core.mjs';
 import { loadPolicy, geminiBlocked, isGeminiSel } from './hub-router.mjs';
 
 const STATE_FILE = path.join(DATA_DIR, 'watchdog-state.json');
@@ -132,7 +133,10 @@ async function patchBotModel(bot, modelSelection) {
 }
 
 async function quotaGuard(state, cfg, bots, allowances, policy) {
-  const accounts = new Map((allowances.accounts || []).map((a) => [a.instanceId, a]));
+  const disabledAccounts = new Set(disabledHubAccounts(HUB_ACCOUNT_POLICY_FILE));
+  const accounts = new Map((allowances.accounts || [])
+    .filter(a => !disabledAccounts.has(a.instanceId))
+    .map(a => [a.instanceId, a]));
   const excluded = new Set((cfg.excludeBots || []).map((s) => String(s).toLowerCase()));
   const reserve = policy.reserveAccounts || {};
   const now = Date.now();

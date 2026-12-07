@@ -740,6 +740,8 @@
   let searchQuery = '';
   let pairInfo = null;
   let allowancesRefreshing = false;
+  let accountAccessSaving = false;
+  let accountAccessMessage = '';
   const resetBalanceUrl = "/C:/Users/msafdari/AppData/Local/AIStudioHub/openmausbot-data/hub-codex-reset-meters.json";
   let resetBalances = null;
   let balanceRequest = null;
@@ -1011,7 +1013,9 @@
     }
 
     if (activeTab === 'quotas') {
-      const accounts = hubState.allowances?.accounts || [];
+      const allowances = hubState.allowances || {};
+      const disabledAccounts = new Set(allowances.disabledAccounts || []);
+      const accounts = [...(allowances.accounts || []), ...(allowances.disconnected || []), ...(allowances.unmetered || [])];
       window.__ashLastQuota = window.__ashLastQuota || {};
       const cellFor = (ck, w) => {
         const cache = window.__ashLastQuota;
@@ -1031,7 +1035,11 @@
         const name = account.displayName || account.instanceId;
         const isAgy = account.driver === 'antigravity' || /^antigravity/.test(String(account.instanceId || ''));
         let html = '<tr><th scope="row">' + label(isAgy ? name + ' \u00b7 Gemini' : name, account.email) +
-          '</th><td>' + cell(account, 'fiveHour') + '</td><td>' + cell(account, 'weekly') + '</td></tr>';
+          '</th><td>' + cell(account, 'fiveHour') + '</td><td>' + cell(account, 'weekly') +
+          '</td><td><input type="checkbox" data-hub-account="' + esc(account.instanceId) +
+          '" aria-label="Allow Hub to use ' + esc(name) + '"' +
+          (disabledAccounts.has(account.instanceId) ? '' : ' checked') +
+          (accountAccessSaving || !allowances.disabledAccounts ? ' disabled' : '') + '></td></tr>';
         // Antigravity reports Claude & GPT as a separate pool from Gemini; show it so the account is not read as fully used up.
         for (const pool of Array.isArray(account.models) ? account.models : []) {
           const wins = Array.isArray(pool.windows) ? pool.windows : [];
@@ -1040,14 +1048,15 @@
           const week = wins.find(w => /weekly/i.test(String(w.label || '')));
           const key = account.instanceId + ':pool:' + pool.name;
           html += '<tr><th scope="row" style="padding-left:18px; font-weight:500;">' + esc(name + ' \u00b7 ' + pool.name) +
-            '</th><td>' + cellFor(key + ':5h', five) + '</td><td>' + cellFor(key + ':wk', week) + '</td></tr>';
+            '</th><td>' + cellFor(key + ':5h', five) + '</td><td>' + cellFor(key + ':wk', week) + '</td><td></td></tr>';
         }
         return html;
       });
-      body.innerHTML = accounts.length ? '<table class="ash-allowances" aria-label="Allowance remaining">' +
-        '<thead><tr><th scope="col">Account</th><th scope="col">5-hour left</th><th scope="col">Weekly left</th></tr></thead><tbody>' +
+      body.innerHTML = '<div role="status">' + esc(accountAccessMessage) + '</div>' +
+        (accounts.length ? '<table class="ash-allowances" aria-label="Allowance remaining">' +
+        '<thead><tr><th scope="col">Account</th><th scope="col">5-hour left</th><th scope="col">Weekly left</th><th scope="col">Allow Hub</th></tr></thead><tbody>' +
         rows.join('') +
-        '</tbody></table>' + renderEarnedResets(accounts) : '<p>No allowances available.</p>';
+        '</tbody></table>' + renderEarnedResets(accounts) : '<p>No allowances available.</p>');
       return;
     }
 
@@ -1239,6 +1248,35 @@
     backdrop.classList.add('open');
     loadHubState(true);
   }
+  backdrop.addEventListener('change', async event => {
+    const input = event.target.closest('input[data-hub-account]');
+    if (!input || accountAccessSaving) return;
+    const instanceId = input.dataset.hubAccount;
+    const allowed = input.checked;
+    accountAccessSaving = true;
+    accountAccessMessage = 'Saving account access?';
+    renderBody();
+    try {
+      const response = await fetch('/api/hub/account-access', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ instanceId, allowed }),
+        signal: AbortSignal.timeout(12000)
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Could not save account access.');
+      const disabled = new Set(hubState.allowances.disabledAccounts);
+      if (allowed) disabled.delete(instanceId);
+      else disabled.add(instanceId);
+      hubState.allowances.disabledAccounts = [...disabled];
+      accountAccessMessage = allowed ? 'Hub access turned on.' : 'Hub access turned off for new runs.';
+    } catch (error) {
+      accountAccessMessage = error.message;
+    } finally {
+      accountAccessSaving = false;
+      if (activeTab === 'quotas') renderBody();
+    }
+  });
   pill.addEventListener('click',handleHubAction);
   shortcuts.addEventListener('click',handleHubAction);
   backdrop.addEventListener('click', () => backdrop.classList.remove('open'));

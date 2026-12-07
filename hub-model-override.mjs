@@ -1,3 +1,4 @@
+import { disabledHubAccounts, isHubAccountAllowed } from './openmausbot/dist-server/hub-account-policy.mjs';
 // =============================================================================
 // Per-prompt model override
 // -----------------------------------------------------------------------------
@@ -9,7 +10,7 @@
 // =============================================================================
 import fs from 'node:fs';
 import path from 'node:path';
-import { DATA_DIR, OMB_DATA_DIR } from './hub-core.mjs';
+import { DATA_DIR, HUB_ACCOUNT_POLICY_FILE, OMB_DATA_DIR } from './hub-core.mjs';
 import { geminiBlocked, isGeminiSel } from './hub-router.mjs';
 
 const OMB = 'http://127.0.0.1:8799';
@@ -137,7 +138,8 @@ export function pickAccount(modelId, accounts, { currentInstanceId, text } = {})
     const names = [a.displayName, a.email && a.email.split('@')[0], a.email].filter(Boolean).map((s) => s.toLowerCase());
     return names.some((n) => n.length >= 4 && new RegExp(`(^|[^a-z0-9.])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`).test(lower));
   };
-  const cands = accounts.filter((a) => !(geminiBlocked() && (a.driver === 'antigravity' || isGeminiSel(a.instanceId, modelId))) && a.authenticated && (a.availableModels || []).some((m) => m.id === modelId));
+  const disabledAccounts = new Set(disabledHubAccounts(HUB_ACCOUNT_POLICY_FILE));
+  const cands = accounts.filter((a) => !disabledAccounts.has(a.instanceId) && !(geminiBlocked() && (a.driver === 'antigravity' || isGeminiSel(a.instanceId, modelId))) && a.authenticated && (a.availableModels || []).some((m) => m.id === modelId));
   if (!cands.length) return null;
   cands.sort((x, y) =>
     (hinted(y) - hinted(x)) ||
@@ -181,6 +183,7 @@ async function restoreIfPending(key, why) {
     if (task && same(task.modelSelection, o.override)) {
       // Back to the bot's default when the thread followed it before; else its own previous pick.
       const target = o.followedBotModel ? bot.modelSelection : o.previous;
+      if (!isHubAccountAllowed(HUB_ACCOUNT_POLICY_FILE, target.instanceId)) return;
       await patchThreadModel(o.botId, o.threadId, target);
       console.log(`[Model Override] ${o.botName}: restored ${o.override.model} -> ${target.model} (${why})`);
     }

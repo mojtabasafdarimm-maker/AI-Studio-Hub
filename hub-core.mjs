@@ -9,6 +9,7 @@ import os from 'node:os';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { disabledHubAccounts } from './openmausbot/dist-server/hub-account-policy.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -17,6 +18,7 @@ export const HOME = os.homedir();
 export const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
 export const DATA_DIR = path.join(LOCAL_APPDATA, 'AIStudioHub');
 export const PUBLIC_DIR = path.join(__dirname, 'public');
+export const HUB_ACCOUNT_POLICY_FILE = path.join(DATA_DIR, 'hub-account-policy.json');
 export const OMB_DATA_DIR = path.join(DATA_DIR, 'openmausbot-data');
 export const MUSE_STATE_FILE = path.join(DATA_DIR, 'muse_state.json');
 export const MUSE_CAL_DIR = path.join(DATA_DIR, 'calendars');
@@ -848,7 +850,76 @@ function writeAllowancesDiskCache(data) {
   } catch {}
 }
 
-export async function getUnifiedAccountAllowances({ ombBaseUrl = 'http://127.0.0.1:8799', refresh = false, authHeaders = {} } = {}) {
+function accountRoutingAdvice(accounts) {
+  const bestOverall = accounts[0] || null;
+  const bestGemini = accounts.find((a) => a.driver === 'antigravity') || null;
+  const bestCodex = accounts.find((a) => a.driver === 'codex') || null;
+
+  // Find best account for Claude/GPT shared pool on Antigravity
+  let bestClaudePool = null;
+  for (const a of accounts.filter((x) => x.driver === 'antigravity')) {
+    const claudeModel = a.models.find((m) => /claude/i.test(m.name));
+    const rem = claudeModel?.windows?.[0]?.remainingPercent ?? null;
+    if (rem !== null && (!bestClaudePool || rem > bestClaudePool.remainingPercent)) {
+      bestClaudePool = {
+        instanceId: a.instanceId,
+        displayName: a.displayName,
+        email: a.email,
+        modelPool: claudeModel.name,
+        remainingPercent: rem,
+        resetsAtEastern: claudeModel.windows[0].resetsAtEastern,
+        resetsInHuman: claudeModel.windows[0].resetsInHuman
+      };
+    }
+  }
+
+  const conserveWarnings = accounts
+    .filter((a) => a.statusTag === 'conserve' || a.statusTag === 'critical')
+    .map((a) => {
+      const parts = [];
+      if (a.weekly && a.weekly.remainingPercent <= 30) {
+        parts.push(`Weekly ${a.weekly.remainingPercent}% left (resets ${a.weekly.resetsInHuman ? `in ${a.weekly.resetsInHuman} · ` : ''}${a.weekly.resetsAtEastern || 'unknown'})`);
+      }
+      if (a.fiveHour && a.fiveHour.remainingPercent <= 20) {
+        parts.push(`5-hour ${a.fiveHour.remainingPercent}% left (resets ${a.fiveHour.resetsInHuman ? `in ${a.fiveHour.resetsInHuman} · ` : ''}${a.fiveHour.resetsAtEastern || 'unknown'})`);
+      }
+      return `${a.displayName}${a.email ? ` (${a.email})` : ''}: ${parts.join(', ')}`;
+    });
+
+  const bestKnown = accounts.find((a) => a.statusTag !== 'unknown') || bestOverall;
+  const summaryParts = [];
+  if (bestKnown) {
+    const bestPct = bestKnown.weekly?.remainingPercent ?? bestKnown.fiveHour?.remainingPercent ?? null;
+    const pctText = bestPct !== null ? `${bestPct}% left` : 'quota unknown';
+    summaryParts.push(
+      `Best right now: ${bestKnown.displayName}${bestKnown.email ? ` (${bestKnown.email})` : ''} (${pctText}${bestKnown.weekly?.resetsInHuman ? `, resets in ${bestKnown.weekly.resetsInHuman}` : ''}).`
+    );
+  }
+  if (conserveWarnings.length > 0) {
+    summaryParts.push(`Conserve: ${conserveWarnings.join(' | ')}.`);
+  }
+
+  return {
+    summary: summaryParts.join(' '),
+    bestOverall: bestOverall ? { instanceId: bestOverall.instanceId, displayName: bestOverall.displayName, email: bestOverall.email, statusLabel: bestOverall.statusLabel } : null,
+    bestGemini: bestGemini ? { instanceId: bestGemini.instanceId, displayName: bestGemini.displayName, email: bestGemini.email, weeklyRemaining: bestGemini.weekly?.remainingPercent ?? null, resetsInHuman: bestGemini.weekly?.resetsInHuman ?? null } : null,
+    bestClaudePool,
+    bestCodex: bestCodex ? { instanceId: bestCodex.instanceId, displayName: bestCodex.displayName, fiveHourRemaining: bestCodex.fiveHour?.remainingPercent ?? null, weeklyRemaining: bestCodex.weekly?.remainingPercent ?? null, weeklyResetsIn: bestCodex.weekly?.resetsInHuman ?? null } : null,
+    conserveWarnings
+  };
+}
+
+export async function getUnifiedAccountAllowances(options) {
+  const data = await getAccountAllowances(options);
+  const disabledAccounts = disabledHubAccounts(HUB_ACCOUNT_POLICY_FILE);
+  return {
+    ...data,
+    disabledAccounts,
+    routingAdvice: accountRoutingAdvice(data.accounts.filter(account => !disabledAccounts.includes(account.instanceId)))
+  };
+}
+
+async function getAccountAllowances({ ombBaseUrl = 'http://127.0.0.1:8799', refresh = false, authHeaders = {} } = {}) {
   if (!refresh && allowancesMemCache.value && (Date.now() - allowancesMemCache.at) < ALLOWANCES_TTL_MS) {
     return allowancesMemCache.value;
   }
@@ -1025,11 +1096,21 @@ export async function getUnifiedAccountAllowances({ ombBaseUrl = 'http://127.0.0
       else disconnected.push(entry);
     }
 
+    const unmetered = [...instancesById.values()]
+      .filter(instance => !providers.some(provider => provider.id === instance.instanceId))
+      .map(instance => ({
+        instanceId: instance.instanceId,
+        displayName: instance.displayName,
+        email: instance.snapshot?.account?.email
+      }));
+
     if (providers.length === 0) {
       const cached = allowancesMemCache.value || readAllowancesDiskCache();
       if (cached && Array.isArray(cached.accounts) && cached.accounts.length > 0) {
         return {
           ...cached,
+          ...(instancesData && { unmetered: unmetered.filter(instance =>
+            ![...cached.accounts, ...(cached.disconnected || [])].some(account => account.instanceId === instance.instanceId)) }),
           stale: true,
           staleReason: 'Live plan-usage unavailable or timed out; serving last known allowances.'
         };
@@ -1039,68 +1120,13 @@ export async function getUnifiedAccountAllowances({ ombBaseUrl = 'http://127.0.0
     // Sort active accounts by routingScore descending (best choice first)
     accounts.sort((a, b) => b.routingScore - a.routingScore);
 
-    const bestOverall = accounts[0] || null;
-    const bestGemini = accounts.find((a) => a.driver === 'antigravity') || null;
-    const bestCodex = accounts.find((a) => a.driver === 'codex') || null;
-
-    // Find best account for Claude/GPT shared pool on Antigravity
-    let bestClaudePool = null;
-    for (const a of accounts.filter((x) => x.driver === 'antigravity')) {
-      const claudeModel = a.models.find((m) => /claude/i.test(m.name));
-      const rem = claudeModel?.windows?.[0]?.remainingPercent ?? null;
-      if (rem !== null && (!bestClaudePool || rem > bestClaudePool.remainingPercent)) {
-        bestClaudePool = {
-          instanceId: a.instanceId,
-          displayName: a.displayName,
-          email: a.email,
-          modelPool: claudeModel.name,
-          remainingPercent: rem,
-          resetsAtEastern: claudeModel.windows[0].resetsAtEastern,
-          resetsInHuman: claudeModel.windows[0].resetsInHuman
-        };
-      }
-    }
-
-    const conserveWarnings = accounts
-      .filter((a) => a.statusTag === 'conserve' || a.statusTag === 'critical')
-      .map((a) => {
-        const parts = [];
-        if (a.weekly && a.weekly.remainingPercent <= 30) {
-          parts.push(`Weekly ${a.weekly.remainingPercent}% left (resets ${a.weekly.resetsInHuman ? `in ${a.weekly.resetsInHuman} · ` : ''}${a.weekly.resetsAtEastern || 'unknown'})`);
-        }
-        if (a.fiveHour && a.fiveHour.remainingPercent <= 20) {
-          parts.push(`5-hour ${a.fiveHour.remainingPercent}% left (resets ${a.fiveHour.resetsInHuman ? `in ${a.fiveHour.resetsInHuman} · ` : ''}${a.fiveHour.resetsAtEastern || 'unknown'})`);
-        }
-        return `${a.displayName}${a.email ? ` (${a.email})` : ''}: ${parts.join(', ')}`;
-      });
-
-    const bestKnown = accounts.find((a) => a.statusTag !== 'unknown') || bestOverall;
-    const summaryParts = [];
-    if (bestKnown) {
-      const bestPct = bestKnown.weekly?.remainingPercent ?? bestKnown.fiveHour?.remainingPercent ?? null;
-      const pctText = bestPct !== null ? `${bestPct}% left` : 'quota unknown';
-      summaryParts.push(
-        `Best right now: ${bestKnown.displayName}${bestKnown.email ? ` (${bestKnown.email})` : ''} (${pctText}${bestKnown.weekly?.resetsInHuman ? `, resets in ${bestKnown.weekly.resetsInHuman}` : ''}).`
-      );
-    }
-    if (conserveWarnings.length > 0) {
-      summaryParts.push(`Conserve: ${conserveWarnings.join(' | ')}.`);
-    }
-
     const result = {
       ok: true,
       fetchedAt: planUsage?.fetchedAt || new Date().toISOString(),
       observedAt: Date.now(), includesPlanAccounts: true,
       accounts,
       disconnected,
-      routingAdvice: {
-        summary: summaryParts.join(' '),
-        bestOverall: bestOverall ? { instanceId: bestOverall.instanceId, displayName: bestOverall.displayName, email: bestOverall.email, statusLabel: bestOverall.statusLabel } : null,
-        bestGemini: bestGemini ? { instanceId: bestGemini.instanceId, displayName: bestGemini.displayName, email: bestGemini.email, weeklyRemaining: bestGemini.weekly?.remainingPercent ?? null, resetsInHuman: bestGemini.weekly?.resetsInHuman ?? null } : null,
-        bestClaudePool,
-        bestCodex: bestCodex ? { instanceId: bestCodex.instanceId, displayName: bestCodex.displayName, fiveHourRemaining: bestCodex.fiveHour?.remainingPercent ?? null, weeklyRemaining: bestCodex.weekly?.remainingPercent ?? null, weeklyResetsIn: bestCodex.weekly?.resetsInHuman ?? null } : null,
-        conserveWarnings
-      }
+      unmetered
     };
 
     if (result.accounts.length > 0) {

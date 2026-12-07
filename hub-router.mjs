@@ -1,3 +1,4 @@
+import { disabledHubAccounts } from './openmausbot/dist-server/hub-account-policy.mjs';
 // hub-router.mjs — Subscription-aware AI task router for AI Studio Hub.
 //
 // Fits your exact setup: bots run on *accounts* (Codex, 3x Google/Antigravity) instead of per-token APIs.
@@ -11,7 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { DATA_DIR, OMB_DATA_DIR } from './hub-core.mjs';
+import { DATA_DIR, HUB_ACCOUNT_POLICY_FILE, OMB_DATA_DIR } from './hub-core.mjs';
 
 const POLICY_FILE = path.join(DATA_DIR, 'router-policy.json');
 const CATALOG_FILE = path.join(DATA_DIR, 'model-catalog.json');
@@ -341,7 +342,7 @@ async function getAccessTokenForFile(tokenFile, signal) {
 
 export async function aiJudgeTask({ botInfo, firstGoal, recentTurns, prompt }) {
   const signal = AbortSignal.timeout(1500);
-  if (geminiBlocked()) return null; // Gemini banned: heuristic classifier only
+  if (geminiBlocked() || disabledHubAccounts(HUB_ACCOUNT_POLICY_FILE).some(id => /^antigravity/i.test(id))) return null;
   const tokens = listAntigravityTokens();
   if (!tokens.length) return null;
 
@@ -434,7 +435,9 @@ export async function routeTask({ text, botName, tier: forcedTier, allowances, c
   const need = TIER[cls.tier];
   const candidates = [];
 
+  const disabledAccounts = new Set(disabledHubAccounts(HUB_ACCOUNT_POLICY_FILE));
   for (const acct of allowances.accounts || []) {
+    if (disabledAccounts.has(acct.instanceId)) continue;
     if (allowances.stale || acct.instanceObserved === false || acct.authenticated !== true || acct.enabled === false ||
         (acct.providerState && acct.providerState !== 'available')) continue;
     if (/sign in again|not (?:signed in|authenticated)|unauthenticated|invalid_grant|token.{0,24}expired/i.test([acct.error, acct.aiTestError].join(' '))) continue;

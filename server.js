@@ -7,6 +7,7 @@ import zlib from 'node:zlib';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
+  HUB_ACCOUNT_POLICY_FILE,
   OMB_DATA_DIR,
   PUBLIC_DIR,
   buildStalledRadar,
@@ -31,6 +32,7 @@ import {
 import { applyPromptModelOverride, resumePendingOverrides } from './hub-model-override.mjs';
 import { isAllowed, isPublicPath, isRemoteRequest, issuePairCode, pairAttemptAllowed, redeemPairCode, renderPairPage } from './hub-auth.mjs';
 import { startWatchdog, getWatchdogStatus, getAttention, acknowledgeAttention, getDashboard, retryBotThread, runWatchdogOnce, setBotMode } from './hub-watchdog.mjs';
+import { hubAccountDisabledMessage, isHubAccountAllowed, setHubAccountAllowed } from './openmausbot/dist-server/hub-account-policy.mjs';
 import { createLiteBrowser } from './lite-browser.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -283,6 +285,7 @@ function startOpenMausBot() {
     PATH: `${codexDir}${path.delimiter}${process.env.PATH || ''}`,
     OMB_PORT: String(OMB_PORT),
     OMB_DATA_DIR: OMB_DATA_DIR,
+    AI_STUDIO_HUB_ACCOUNT_POLICY: HUB_ACCOUNT_POLICY_FILE,
     COMPOSIO_API_KEY: process.env.COMPOSIO_API_KEY || ''
   };
 
@@ -1700,6 +1703,27 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, data);
     }
 
+    if (pathname === '/api/hub/account-access' && req.method === 'POST') {
+      if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
+        return sendJson(res, 415, { ok: false, error: 'JSON is required.' });
+      }
+      const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+      if (typeof body?.instanceId !== 'string' || typeof body.allowed !== 'boolean') {
+        return sendJson(res, 400, { ok: false, error: 'An account and an on/off value are required.' });
+      }
+      const response = await fetch(`http://127.0.0.1:${OMB_PORT}/api/instances`, {
+        headers: masterToken ? { Authorization: `Bearer ${masterToken}` } : {},
+        signal: AbortSignal.timeout(8000)
+      });
+      if (!response.ok) return sendJson(res, 502, { ok: false, error: 'Could not verify the account.' });
+      const { instances } = await response.json();
+      if (!instances?.some(instance => instance.instanceId === body.instanceId)) {
+        return sendJson(res, 404, { ok: false, error: 'Account not found.' });
+      }
+      setHubAccountAllowed(HUB_ACCOUNT_POLICY_FILE, body.instanceId, body.allowed);
+      return sendJson(res, 200, { ok: true, instanceId: body.instanceId, allowed: body.allowed });
+    }
+
     // 2c. Switch any bot's active account / model (for Chief of Staff smart allowance routing)
     if (pathname === '/api/hub/switch-bot-account' && req.method === 'POST') {
       const raw = (await readBody(req)).toString('utf8');
@@ -1727,6 +1751,9 @@ const server = http.createServer(async (req, res) => {
       );
       if (!targetInst) return sendJson(res, 404, { ok: false, error: `Account/instance not found: ${body.instanceId || body.account}` });
 
+      if (!isHubAccountAllowed(HUB_ACCOUNT_POLICY_FILE, targetInst.instanceId)) {
+        return sendJson(res, 409, { ok: false, error: hubAccountDisabledMessage(targetInst.instanceId) });
+      }
       const chosenModel = String(body.model || targetInst.models?.default || targetInst.models?.options?.[0]?.id || '').trim();
       const modelSelection = { instanceId: targetInst.instanceId, model: chosenModel };
       if (body.effort) modelSelection.effort = String(body.effort);
