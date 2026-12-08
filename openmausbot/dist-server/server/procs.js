@@ -584,46 +584,23 @@ async function stopCliTree(child, pid, timeoutMs) {
     }
     if (exited())
         return true;
-    return new Promise((resolve) => {
-        let timer;
-        let finished = false;
-        const done = (stopped) => {
-            if (finished)
-                return;
-            finished = true;
-            clearTimeout(timer);
-            child.off("close", closed);
-            child.off("exit", closed);
-            resolve(stopped);
-        };
-        const closed = () => done(true);
-        child.once("close", closed);
-        timer = setTimeout(() => done(false), timeoutMs);
-        timer.unref?.();
-        execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, (err) => {
-            if (finished)
-                return;
-            if (!err) {
-                // taskkill can finish before Node sees the exit, and callers may rename the executable at once: wait for both, not for inherited pipes.
-                if (exited())
-                    done(true);
-                else
-                    child.once("exit", closed);
-                return;
-            }
-            try {
-                child.kill();
-            }
-            catch {
-            }
-            // taskkill /T also fails when one process in the tree could not be stopped; that one may still hold the pipes the CLI
-            // inherited, so "close" never comes. The CLI itself exiting is what counts.
-            if (exited())
-                done(true);
-            else
-                child.once("exit", closed);
-        });
+    // Bound the tree-kill command so a stalled taskkill cannot prevent the direct fallback.
+    const treeStopped = await new Promise((resolve) => {
+        execFile("taskkill", ["/PID", String(pid), "/T", "/F"], {
+            windowsHide: true,
+            timeout: Math.max(1_000, timeoutMs),
+        }, (error) => resolve(!error));
     });
+    if (treeStopped && await waitForExit(child, 1_000))
+        return true;
+    if (!exited()) {
+        try {
+            child.kill();
+        }
+        catch { }
+    }
+    // Inherited pipes can stay open after the CLI exits. Verify the process exit itself.
+    return waitForExit(child, 1_000);
 }
 function exitOrDelay(child, ms) {
     return new Promise((resolve) => {

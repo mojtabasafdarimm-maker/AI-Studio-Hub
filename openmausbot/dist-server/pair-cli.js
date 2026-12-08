@@ -2260,8 +2260,28 @@ code=="number")?{version:last}:{reason:timedOut2?`\`${cli}\` took longer than ${
  through stdin/a file`,setup:!1}:{message:`spawn failed: ${err.message}`,setup:!1}}function killCliTree(child,timeoutMs=5e3){let existing=stopping.get(child);if(existing)return existing;let pid=child.pid;if(!pid)return Promise.resolve(!0);if(!Number.isInteger(pid)||pid<=1||pid===process.pid)return Promise.resolve(!1);captureCliTree(child);let run7=stopCliTree(child,pid,Number.isFinite(timeoutMs)?Math.max(0,timeoutMs):5e3);return stopping.set(child,run7),run7.then(stopped=>{stopped?engineStopped(
 child):stopping.delete(child)}),run7}async function stopCliTree(child,pid,timeoutMs){let exited=()=>child.exitCode!==null||child.signalCode!==null;if(process.platform!=="win32"){let group=cliGroups.has(child),settled=()=>{if(!exited()||!linuxDescendantsStopped(child))return!1;if(!group||linuxRootIdentityMatches(child)===!1)return!0;if(linuxRootIdentityMatches(child)===void 0)return!1;try{return process.kill(-pid,0),process.platform==="linux"&&linuxGroupOnlyExited(pid)}catch(error62){return error62.
 code==="ESRCH"}},signal=value=>{captureCliTree(child),signalLinuxDescendants(child,value);try{group&&(!exited()||linuxRootIdentityMatches(child)===!0)?process.kill(-pid,value):!group&&!exited()&&child.kill(value)}catch{if(!exited())try{child.kill(value)}catch{}}},wait2=async ms2=>{let deadline=Date.now()+ms2;for(;!settled();){let remaining=deadline-Date.now();if(remaining<=0)return await new Promise(resolve37=>setImmediate(resolve37)),settled();await exitOrDelay(child,Math.min(25,remaining))}return!0};
-return settled()||(exited()&&processBudget.noteLateReaped(),signal("SIGTERM"),await wait2(timeoutMs))?!0:(processBudget.noteForceKilled(),signal("SIGKILL"),wait2(1e3))}return exited()?!0:new Promise(resolve37=>{let timer2,finished=!1,done=stopped=>{finished||(finished=!0,clearTimeout(timer2),child.off("close",closed),child.off("exit",closed),resolve37(stopped))},closed=()=>done(!0);child.once("close",closed),timer2=setTimeout(()=>done(!1),timeoutMs),timer2.unref?.(),execFile4("taskkill",["/PID",
-String(pid),"/T","/F"],{windowsHide:!0},err=>{if(!finished){if(!err){exited()?done(!0):child.once("exit",closed);return}try{child.kill()}catch{}exited()?done(!0):child.once("exit",closed)}})})}function exitOrDelay(child,ms2){return new Promise(resolve37=>{let done=()=>{clearTimeout(timer2),child.off("exit",done),resolve37()},timer2=setTimeout(done,ms2);child.once("exit",done)})}async function waitForExit2(child,ms2){let exited=()=>child.exitCode!==null||child.signalCode!==null,deadline=Date.now()+
+return settled()||(exited()&&processBudget.noteLateReaped(),signal("SIGTERM"),await wait2(timeoutMs))?!0:(processBudget.noteForceKilled(),signal("SIGKILL"),wait2(1e3))}
+    if (exited())
+        return true;
+    // Bound the tree-kill command so a stalled taskkill cannot prevent the direct fallback.
+    const treeStopped = await new Promise((resolve) => {
+        execFile4("taskkill", ["/PID", String(pid), "/T", "/F"], {
+            windowsHide: true,
+            timeout: Math.max(1_000, timeoutMs),
+        }, (error) => resolve(!error));
+    });
+    if (treeStopped && await waitForExit2(child, 1_000))
+        return true;
+    if (!exited()) {
+        try {
+            child.kill();
+        }
+        catch { }
+    }
+    // Inherited pipes can stay open after the CLI exits. Verify the process exit itself.
+    return waitForExit2(child, 1_000);
+}
+function exitOrDelay(child,ms2){return new Promise(resolve37=>{let done=()=>{clearTimeout(timer2),child.off("exit",done),resolve37()},timer2=setTimeout(done,ms2);child.once("exit",done)})}async function waitForExit2(child,ms2){let exited=()=>child.exitCode!==null||child.signalCode!==null,deadline=Date.now()+
 ms2;for(;!exited()&&Date.now()<deadline;)await exitOrDelay(child,Math.min(250,deadline-Date.now()));return exited()||await new Promise(resolve37=>setImmediate(resolve37)),exited()}function brokerSocketPath(dataDir,tag2){return process.platform==="win32"?`\\\\.\\pipe\\openmausbot-perm-${process.pid}-${tag2}`:join34(dataDir,`perm-${tag2}.sock`)}var WINDOWS_SAFE_COMMAND_LINE_CHARS,cliGroups,stopping,linuxTrees,MAX_ENDED_SESSIONS,engineSessions,liveSpawns,EXEC_KILL_GRACE_MS,CLI_VERSION_TIMEOUT_MS,init_procs=__esm(
 {"server/procs.ts"(){"use strict";init_box();init_program_trust();init_engine_memory();init_engine_records();init_engine_homes();init_env_path();init_oom_score();init_chat_notices();init_process_room();init_process_shortage();WINDOWS_SAFE_COMMAND_LINE_CHARS=3e4;cliGroups=new WeakSet,stopping=new WeakMap,linuxTrees=new WeakMap;MAX_ENDED_SESSIONS=4096,engineSessions={live:new Set,ended:new Set};liveSpawns=new Set;EXEC_KILL_GRACE_MS=2e3;CLI_VERSION_TIMEOUT_MS=3e4}});import{execFile as execFile5}from"node:child_process";import{existsSync as existsSync21,readFileSync as readFileSync24}from"node:fs";function loaderMissingLibrary(output2){return LOADER_ERROR.exec(output2)?.[1]}function run3(command,args,env){return new Promise(resolve37=>{execFile5(command,[...args],{timeout:5e3,encoding:"utf8",windowsHide:!0,env},(_error,stdout2,stderr)=>resolve37(`${stdout2??""}${stderr??""}`))})}async function missingLibraries(executable,env=process.env){let loaderError=loaderMissingLibrary(
 await run3(executable,["--version"],env));if(loaderError===void 0)return[];let listed2=[...(await run3("ldd",[executable],env)).matchAll(MISSING_LIBRARY)].map(match=>match[1]);return listed2.length>0?listed2:[loaderError]}async function diagnoseLaunchFailure(input2){let{output:output2,exists=existsSync21}=input2,noSandbox=output2.includes(NO_SANDBOX_SIGNATURE)||output2.includes(NAMESPACE_SIGNATURE);if(output2.includes(ROOT_SIGNATURE)||noSandbox&&CONTAINER_MARKERS.some(exists))return new BrowserHostError(
