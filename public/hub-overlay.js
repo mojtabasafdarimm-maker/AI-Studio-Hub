@@ -573,6 +573,15 @@
         font-size: 16px !important;
       }
     }
+    @media (hover: none) and (pointer: coarse) {
+      [data-look="composer"] textarea {
+        font-size: 16px !important;
+      }
+    }
+    html.ash-chat-keyboard #root {
+      height: var(--ash-chat-viewport-height);
+      padding-bottom: 0;
+    }
     @keyframes ash-tap-ripple {
       0% { transform: translate(-50%, -50%) scale(0.35); opacity: 0.95; }
       100% { transform: translate(-50%, -50%) scale(1.55); opacity: 0; }
@@ -689,6 +698,36 @@
     body:has([data-browser-surface]) #ash-screen-link { display: block; }
   `;
   document.head.appendChild(style);
+
+  // iOS can keep the layout viewport tall while the keyboard shrinks the visible one.
+  // Size the chat to the visible height during typing and restore the page after dismissal.
+  const viewport = window.visualViewport;
+  const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent)
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (isIOS && viewport) {
+    const root = document.documentElement;
+    let chatKeyboard = false;
+    const syncChatViewport = () => {
+      const atDefaultScale = Math.abs(viewport.scale - 1) < 0.01;
+      const composerFocused = document.activeElement?.matches('[data-look="composer"] textarea');
+      const keyboardVisible = atDefaultScale && window.innerHeight - viewport.height > 100;
+      if (keyboardVisible && (composerFocused || chatKeyboard)) {
+        chatKeyboard = true;
+        root.style.setProperty('--ash-chat-viewport-height', Math.round(viewport.height) + 'px');
+        root.classList.add('ash-chat-keyboard');
+      } else if (chatKeyboard) {
+        chatKeyboard = false;
+        root.classList.remove('ash-chat-keyboard');
+        root.style.removeProperty('--ash-chat-viewport-height');
+        if (atDefaultScale && (window.scrollX || window.scrollY)) window.scrollTo(0, 0);
+      }
+    };
+    viewport.addEventListener('resize', syncChatViewport);
+    document.addEventListener('focusin', syncChatViewport);
+    window.addEventListener('resize', syncChatViewport);
+    window.addEventListener('pageshow', syncChatViewport);
+  }
+
 
   // Fast text-mode alternative to the streamed browser view (see /lite, lite-browser.mjs)
   const liteLink = document.createElement('a');
