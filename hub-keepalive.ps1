@@ -12,11 +12,18 @@ $events  = Join-Path $dataDir 'hub-keepalive.log'
 $tgDir = Join-Path $dataDir 'telegram'
 if ((Test-Path (Join-Path $tgDir 'config.json')) -and -not (Get-NetTCPConnection -LocalPort 4749 -State Listen)) {
   $tgNode = (Get-Command node).Source
-  if (-not $tgNode) { $tgNode = 'C:\Program Files
-odejs
-ode.exe' }
+  if (-not $tgNode) { $tgNode = 'C:\Program Files\nodejs\node.exe' }
   Start-Process -FilePath $tgNode -ArgumentList 'telegram-bridge.mjs' -WorkingDirectory $hubDir -WindowStyle Hidden `
     -RedirectStandardOutput (Join-Path $tgDir 'bridge.log') -RedirectStandardError (Join-Path $tgDir 'bridge.err.log')
+}
+
+# Second relay: the khadang Telegram bot (lock port 4750).
+$tgDir2 = Join-Path $dataDir 'telegram-khadang'
+if ((Test-Path (Join-Path $tgDir2 'config.json')) -and -not (Get-NetTCPConnection -LocalPort 4750 -State Listen)) {
+  $tgNode2 = (Get-Command node).Source
+  if (-not $tgNode2) { $tgNode2 = 'C:\Program Files\nodejs\node.exe' }
+  Start-Process -FilePath $tgNode2 -ArgumentList 'telegram-bridge.mjs','khadang' -WorkingDirectory $hubDir -WindowStyle Hidden `
+    -RedirectStandardOutput (Join-Path $tgDir2 'bridge.log') -RedirectStandardError (Join-Path $tgDir2 'bridge.err.log')
 }
 
 if (Get-NetTCPConnection -LocalPort $port -State Listen) { exit 0 }

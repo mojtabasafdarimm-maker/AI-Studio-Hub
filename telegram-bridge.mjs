@@ -6,13 +6,14 @@ import path from 'node:path';
 import net from 'node:net';
 import { createHash } from 'node:crypto';
 
-const DIR = path.join(process.env.LOCALAPPDATA, 'AIStudioHub', 'telegram');
+// Optional first argument names another relay, e.g. "khadang" uses ...\AIStudioHub\telegram-khadang\config.json
+const NAME = process.argv[2];
+const DIR = path.join(process.env.LOCALAPPDATA, 'AIStudioHub', NAME ? `telegram-${NAME}` : 'telegram');
 const CONFIG = path.join(DIR, 'config.json');
 const INBOX = path.join(DIR, 'inbox');
 const HUB = 'http://127.0.0.1:8799';
-const LOCK_PORT = 4749;
-
 const cfg = JSON.parse(fs.readFileSync(CONFIG, 'utf8'));
+const LOCK_PORT = cfg.lockPort || 4749;
 const save = () => {
   fs.writeFileSync(CONFIG + '.tmp', JSON.stringify(cfg, null, 2));
   fs.renameSync(CONFIG + '.tmp', CONFIG);
