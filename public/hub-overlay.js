@@ -232,7 +232,9 @@
     .ash-pill-seg:disabled {opacity:.6}
     ash-turn-model {display:block;text-align:center;color:var(--color-ink-secondary);font-size:12px;
       line-height:1.4;padding:0 12px 4px;overflow-wrap:anywhere}
-    ash-turn-model:empty {display:none}
+    ash-turn-model:empty, body:has(.ash-inline-model) ash-turn-model[data-busy="yes"] {display:none}
+    .ash-inline-model {color:var(--color-ink-secondary);font-size:12px;line-height:1.4;
+      flex:0 1 auto;min-width:0;overflow-wrap:anywhere}
     @media(max-width:768px){.ash-pill-seg {min-height:34px}}
     .ash-allowances { width:100%; border-collapse:collapse; font-size:13px; }
     .ash-allowances th, .ash-allowances td { padding:10px 6px; border-bottom:1px solid rgba(148,163,184,.22); }
@@ -1448,10 +1450,16 @@
 
   async function updateRunningModelNote(){
     mountControls();
-    for(const el of document.querySelectorAll('ash-turn-model')){
+    const modelNotes = document.querySelectorAll('ash-turn-model');
+    if (!modelNotes.length) document.querySelector('.ash-inline-model')?.remove();
+    for(const el of modelNotes){
       const {thread,turn,at,busy,running}=el.dataset;
       const key=JSON.stringify([thread,turn,at,busy,running]);
-      if(el.dataset.shown!==key){el.textContent='';el.dataset.shown=key}
+      if (el.dataset.shown !== key) {
+        document.querySelector('.ash-inline-model')?.remove();
+        el.textContent = '';
+        el.dataset.shown = key;
+      }
       let model=running;
       if(busy==='yes' && !model){
         const bots=await refreshBotsCache(false,1800);
@@ -1463,6 +1471,20 @@
       const value=busy==='yes' ? (model?'Running · '+formatModelLabel(model):'Starting · awaiting model') :
         (model?'Last prompt · '+formatModelLabel(model):turn?'Last prompt · model unavailable':'');
       if(el.textContent!==value) el.textContent=value;
+      const status = busy === 'yes' ? document.querySelector('.turn-presence [data-turn-status]') : null;
+      const anchor = status?.closest('.turn-now-toggle') || status;
+      let note = document.querySelector('.ash-inline-model');
+      if (!anchor) {
+        note?.remove();
+        continue;
+      }
+      if (!note) {
+        note = document.createElement('span');
+        note.className = 'ash-inline-model';
+      }
+      const inlineValue = model ? formatModelLabel(model) : 'Identifying model?';
+      if (note.textContent !== inlineValue) note.textContent = inlineValue;
+      if (anchor.nextElementSibling !== note) anchor.after(note);
     }
   }
   const watchHeader=new MutationObserver(()=>updateRunningModelNote());
