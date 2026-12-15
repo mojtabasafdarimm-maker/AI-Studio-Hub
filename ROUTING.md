@@ -1,4 +1,4 @@
-> **GEMINI BAN (Moji, 2026-12-06): until Moji explicitly allows Gemini again, NO bot, routine, router, watchdog fallback/restore, or per-message override may use any Gemini model or Google/Antigravity account (`antigravity`, `antigravity-803cef99-...`, `antigravity-78fdf303-...`). Enforced in code by the file `%LOCALAPPDATA%\AIStudioHub\GEMINI_BLOCKED` (delete it to re-allow). All Gemini rows below are suspended; use Claude (Opus 5.5 heavy / Sonnet 5.5 standard+light, never Haiku or Carbon). Backups: `%LOCALAPPDATA%\AIStudioHub\gemini-ban-backups\`.**
+> Use Hub Allowances to enable or disable each account for Hub runs and automatic routing. Gemini Carbon and Claude Haiku remain excluded.
 
 # AI Studio Hub — Routing Table
 
