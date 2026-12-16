@@ -465,6 +465,9 @@ export async function routeTask({ text, botName, tier: forcedTier, allowances, c
       if (need === TIER.heavy && TIER[mt] < TIER.standard) continue;
       const hr = headroomFor(acct, m);
       if (hr.percent < policy.minHeadroomPercent) continue;
+      // Use-it-or-lose-it: quota that resets within 36h with >=25% left is wasted if unused.
+      const expiringSoon = !!(hr.weekly && hr.weekly.hoursUntilReset != null &&
+        hr.weekly.hoursUntilReset <= 36 && hr.weekly.remainingPercent >= 25);
       const price = priceFor(m, mt, catalog, policy);
 
       // Score driven by Moji's 3 parameters: (1) Allowance %, (2) Reset time, (3) Online $/1M Price
@@ -503,7 +506,10 @@ export async function routeTask({ text, botName, tier: forcedTier, allowances, c
         headroomPercent: Number(hr.percent.toFixed(1)),
         pricePerMTokens: Number(price.perM.toFixed(3)),
         priceSource: price.source,
-        score: Number(score.toFixed(1))
+        score: Number(score.toFixed(1)),
+        expiringSoon,
+        // A bigger-than-needed model on expiring quota beats a right-sized model on quota that would be saved
+        useBeforeReset: expiringSoon && TIER[mt] >= need
       });
     }
   }
@@ -513,6 +519,7 @@ export async function routeTask({ text, botName, tier: forcedTier, allowances, c
   const tierDistance = (c) => Math.abs(need - TIER[c.modelTier]);
   candidates.sort((a, b) =>
     (retry ? Number(sameModel(a)) - Number(sameModel(b)) : 0) ||
+    Number(b.useBeforeReset) - Number(a.useBeforeReset) ||
     tierDistance(a) - tierDistance(b) ||
     Number(a.replyTest === 'failed') - Number(b.replyTest === 'failed') ||
     Number(keepCurrent(b)) - Number(keepCurrent(a)) || b.score - a.score);
