@@ -35,8 +35,8 @@ const norm = (s) => String(s || '').toLowerCase()
   .replace(/\s+/g, ' ')
   .trim();
 
-const FAMILIES = ['fable', 'opus', 'sonnet', 'flash', 'neon', 'argon', 'hydrogen', 'sol', 'astra', 'terra', 'luna', 'orchestrator', 'gpt oss'];
-const isBlockedModel = (id, label) => (geminiBlocked() && isGeminiSel('', `${id || ''} ${label || ''}`)) || /carbon|haiku/i.test(`${id || ''} ${label || ''}`) || id === 'gemini-pro-orchestrator';
+const FAMILIES = ['fable', 'opus', 'sonnet', 'flash', 'neon', 'argon', 'helium', 'hydrogen', 'sol', 'astra', 'terra', 'luna', 'orchestrator', 'gpt oss'];
+const isBlockedModel = (id, label) => (geminiBlocked() && isGeminiSel('', `${id || ''} ${label || ''}`)) || /carbon|haiku|hydrogen/i.test(`${id || ''} ${label || ''}`) || id === 'gemini-pro-orchestrator';
 const VENDOR_DEFAULTS = { claude: 'claude-opus-5-5', gemini: 'gemini-4-neon', gpt: 'gpt-6.2-sol', codex: 'gpt-6.2-sol', chatgpt: 'gpt-6.2-sol' };
 
 function isVariant(label) { return /\(1m\)|· fast|\+priority/i.test(label); }
@@ -107,7 +107,7 @@ export function detectModelRequest(text, accounts) {
     if (!m) return false;
     const before = t.slice(Math.max(0, m.index - 60), m.index + (m[0].match(/^\s|^[^a-z]/) ? 1 : 0));
     const after = t.slice(m.index, m.index + m[0].length + 16);
-    if (/\b(?:carbon|haiku)\b/i.test(after)) return false;
+    if (/\b(?:carbon|haiku|hydrogen)\b/i.test(after)) return false;
     return !NEGATED_PREFIX_RE.test(before);
   };
   for (const a of aliases) {

@@ -998,13 +998,13 @@ async function getAccountAllowances({ ombBaseUrl = 'http://127.0.0.1:8799', refr
       const weekly = normWindow(p.weekly, 'Weekly');
 
       const availOpts = (inst?.models?.options || [])
-        .filter((o) => !/carbon|haiku/i.test(`${o.id || ''} ${o.label || ''}`) && o.id !== 'gemini-pro-orchestrator')
+        .filter((o) => !/carbon|haiku|hydrogen/i.test(`${o.id || ''} ${o.label || ''}`) && o.id !== 'gemini-pro-orchestrator')
         .map((o) => ({ id: o.id, label: o.label }));
       const availLabels = availOpts.map((o) => o.label);
       const geminiBucketModels = availLabels.filter((l) => (/gemini/i.test(l) && !/argon/i.test(l)) || /orchestrator \(neon\)/i.test(l));
       const argonBucketModels = availLabels.filter((l) => /argon|orchestrator \(argon\)/i.test(l));
       const claudeBucketModels = availLabels.filter((l) => /claude|gpt-oss/i.test(l));
-      const hasGemini4 = availLabels.some((l) => /gemini 4|orchestrator/i.test(l));
+      const hasGemini4 = availLabels.some((l) => /gemini\s*(?:4|neon)|orchestrator/i.test(l));
 
       if (fiveHour && p.driver === 'antigravity' && geminiBucketModels.length > 0) {
         fiveHour.modelsIncluded = geminiBucketModels;

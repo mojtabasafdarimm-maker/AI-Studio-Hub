@@ -10,13 +10,13 @@ Thresholds live in `%LOCALAPPDATA%\AIStudioHub\watchdog-config.json`.
 
 | Account | Instance ID | Plan | Use it for |
 |---|---|---|---|
-| **Mojtaba.mm** | `antigravity-803cef99-77bf-4686-b428-149233bd1050` | Google AI Pro | Default home for Gemini work. Heavy: `gemini-pro-orchestrator-neon`. Standard: `gemini-4-neon`. Light: `gemini-4-hydrogen` / `gemini-3.8-flash`. |
+| **Mojtaba.mm** | `antigravity-803cef99-77bf-4686-b428-149233bd1050` | Google AI Pro | Default home for Gemini work. Heavy: `gemini-pro-orchestrator-neon`. Standard: `gemini-4-neon`. Light: `gemini-helium` / `gemini-3.8-flash`. |
 | **Google Gemini (Antigravity)** (Mina) | `antigravity` | Google AI Pro (v1.4.3) | Always-on light watch work (`gemini-3.8-flash`), and second fallback. |
 | **mojtaba** (free) | `antigravity-78fdf303-92f9-41a2-bc00-5fc57f32c39c` | Free tier | Last-resort fallback only. No always-on or heavy bots. |
 | **Codex** | `codex` | ChatGPT Plus | **Reserved for GlenNeely.** Conserve weekly quota. |
 | **Claude** | `claude-4555334c-65b2-45bf-b8ac-49bb946b7364` | Claude subscription | Hub admin, thesis writing, khadang/Comet (Sonnet), Neely River engine. |
 
-Never assign `Argon`, `Carbon`, or `Haiku` models.
+Never assign `Argon`, `Carbon`, `Haiku`, or retired `Hydrogen` (replaced by `Helium`) models.
 
 ## Bots: home account and model
 
@@ -46,7 +46,7 @@ Never assign `Argon`, `Carbon`, or `Haiku` models.
 | Tier | 1st choice | 2nd | 3rd |
 |---|---|---|---|
 | heavy | Mojtaba.mm `gemini-pro-orchestrator-neon` | Mina `gemini-4-neon` | mojtaba `gemini-3.8-flash` |
-| standard | Mojtaba.mm `gemini-4-neon` | Mina `gemini-4-neon` | mojtaba `gemini-4-hydrogen` |
+| standard | Mojtaba.mm `gemini-4-neon` | Mina `gemini-4-neon` | mojtaba `gemini-helium` |
 | light | Mojtaba.mm `gemini-3.8-flash` | Mina `gemini-3.8-flash` | mojtaba `gemini-3.8-flash` |
 
 - **Restore:** the bot moves back to its home account once that account has **≥ 40%** left and at least 30 minutes have passed.

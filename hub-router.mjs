@@ -24,7 +24,7 @@ const CATALOG_TTL_MS = 24 * 3600 * 1000;
 // To re-allow Gemini later: delete that file (and restore the *.bak-gemini-* backups if wanted).
 export const GEMINI_BLOCK_FILE = path.join(DATA_DIR, 'GEMINI_BLOCKED');
 export const geminiBlocked = () => fs.existsSync(GEMINI_BLOCK_FILE);
-export const isGeminiSel = (instanceId, model) => /^antigravity/i.test(String(instanceId || '')) || /gemini|orchestrator|neon|hydrogen/i.test(String(model || ''));
+export const isGeminiSel = (instanceId, model) => /^antigravity/i.test(String(instanceId || '')) || /gemini|orchestrator|neon|hydrogen|helium/i.test(String(model || ''));
 const HUB = 'http://127.0.0.1:4747';
 const OMB = 'http://127.0.0.1:8799';
 
@@ -35,9 +35,9 @@ export const DEFAULT_POLICY = {
   modelTiers: [
     { match: 'opus|neon|orchestrator|argon|gpt-6\\.2-sol|gpt-5\\.5|sol$', tier: 'heavy' },
     { match: 'sonnet|gpt-oss|gpt-6-luna|luna|pro', tier: 'standard' },
-    { match: 'flash|hydrogen|mini|lite', tier: 'light' }
+    { match: 'flash|helium|hydrogen|mini|lite', tier: 'light' }
   ],
-  avoidModels: ['argon', 'carbon', 'haiku', 'gpt-oss'], // Never assign Argon, Carbon, Haiku, or low-capacity/128k gpt-oss
+  avoidModels: ['argon', 'carbon', 'haiku', 'hydrogen', 'gpt-oss'], // Never assign Argon, Carbon, Haiku, retired Hydrogen, or low-capacity/128k gpt-oss
   avoidInstances: ['claudeApi'], // Never spend pay-per-token API credits automatically; use subscriptions only
   reserveAccounts: { codex: ['GlenNeely'] },
   fallbackPricePerM: { light: 0.4, standard: 4, heavy: 12 },

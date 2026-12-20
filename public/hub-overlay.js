@@ -1410,6 +1410,7 @@
       'gemini-pro-orchestrator-argon': 'Orchestrator Argon',
       'gemini-3.8-flash': 'Gemini 3.8 Flash',
       'gemini-4-neon': 'Gemini 4 Neon',
+      'gemini-helium': 'Gemini Helium',
       'gpt-6.2-sol': 'GPT-6.2 Sol',
       'gpt-6-luna': 'GPT-6 Luna',
       'gpt-oss-120b-medium': 'GPT-OSS 120B'
