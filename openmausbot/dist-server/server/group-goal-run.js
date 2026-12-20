@@ -187,6 +187,7 @@ export function groupGoalCoordinatorInstructions(args) {
             ? "Use the conversation as the progress ledger. Do the next concrete piece of work now, then decide whether the goal is genuinely complete, needs the human, is blocked, or needs another turn."
             : "Use the conversation as the progress ledger. Decide whether the goal is genuinely complete, needs the human, is blocked, or needs one named teammate next.",
         "Do not continue merely to generate discussion. Do not claim completion unless the requested deliverable or answer is present in the conversation.",
+        ...(self ? ["Verify the requested outcome before declaring it complete. Keep doing actionable work when evidence or steps are still missing. Use needs-input only when a specific answer or approval from the person is essential to continue, and say exactly what you need."] : []),
         "Write a brief human-facing update or final answer, then end with exactly one private control envelope on its own line.",
         self
             ? `${GROUP_GOAL_CONTROL_OPEN}{"status":"continue","next":"${self.id}","instruction":"Your next step","detail":"Short progress note"}${GROUP_GOAL_CONTROL_CLOSE}`
@@ -231,6 +232,7 @@ export async function runGoalRun(deps) {
     }));
     let coordinatorNote;
     let waitExhaustions = 0;
+    let checkingDecision = false;
     while (!deps.cancelled() && run.turnCount < run.maxTurns) {
         const coordinatorTurn = run.turnCount + 1;
         const note = coordinatorNote;
@@ -272,9 +274,16 @@ export async function runGoalRun(deps) {
         }
         const decision = parseGroupGoalDecision(coordinatorResult.replyText).decision;
         if (!decision) {
+            if (deps.solo && !checkingDecision && run.turnCount < run.maxTurns) {
+                checkingDecision = true;
+                deps.progress("Checking the goal again after the previous reply left its status unclear.");
+                coordinatorNote = "The previous reply did not give a usable goal decision. Review the work already done, avoid repeating completed actions, and provide exactly one valid decision. If work remains, identify the next actionable step.";
+                continue;
+            }
             deps.finish("blocked", `${coordinator.name} did not provide a valid next-step decision.`);
             return;
         }
+        checkingDecision = false;
         if (decision.status !== "continue") {
             deps.finish(decision.status, decision.detail);
             return;
