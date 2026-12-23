@@ -12,7 +12,7 @@ import { disabledHubAccounts } from './openmausbot/dist-server/hub-account-polic
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { DATA_DIR, HUB_ACCOUNT_POLICY_FILE, OMB_DATA_DIR } from './hub-core.mjs';
+import { DATA_DIR, HUB_ACCOUNT_POLICY_FILE, OMB_DATA_DIR, HUB_BASE_URL as HUB, OMB_BASE_URL as OMB } from './hub-core.mjs';
 
 const POLICY_FILE = path.join(DATA_DIR, 'router-policy.json');
 const CATALOG_FILE = path.join(DATA_DIR, 'model-catalog.json');
@@ -25,8 +25,6 @@ const CATALOG_TTL_MS = 24 * 3600 * 1000;
 export const GEMINI_BLOCK_FILE = path.join(DATA_DIR, 'GEMINI_BLOCKED');
 export const geminiBlocked = () => fs.existsSync(GEMINI_BLOCK_FILE);
 export const isGeminiSel = (instanceId, model) => /^antigravity/i.test(String(instanceId || '')) || /gemini|orchestrator|neon|hydrogen|helium/i.test(String(model || ''));
-const HUB = 'http://127.0.0.1:4747';
-const OMB = 'http://127.0.0.1:8799';
 
 const TIER = { light: 0, standard: 1, heavy: 2 };
 

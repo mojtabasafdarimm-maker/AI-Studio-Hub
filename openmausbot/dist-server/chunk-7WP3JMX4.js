@@ -1,0 +1,11 @@
+import { createRequire as __ombCreateRequire } from "node:module";
+const require = __ombCreateRequire(import.meta.url);
+import{DATA_DIR}from"./chunk-GRFPEN7U.js";import{BOT_PROFILE_LIMITS}from"./chunk-2M427MP6.js";import{writeFileAtomic}from"./chunk-UIZ3BIDQ.js";import{createHash}from"node:crypto";import{closeSync,mkdirSync,openSync,readSync,rmSync}from"node:fs";import{join}from"node:path";var BOTS_DIR=join(DATA_DIR,"bots"),SOUL_FILE="SOUL.md";function botFolder(botId){return join(BOTS_DIR,botId)}function soulFile(botId){return join(botFolder(botId),SOUL_FILE)}function soulHash(soul){return createHash("sha256").update(soul,"utf8").digest("hex")}function writeSoulMirror(botId,soul,durable=!0){mkdirSync(botFolder(botId),{recursive:!0,mode:448}),writeFileAtomic(soulFile(botId),soul,{mode:384,durable})}function readSoulDrift(botId,soul,hash){let fileText;try{let fd=openSync(soulFile(botId),
+"r");try{let bytes=Buffer.alloc(BOT_PROFILE_LIMITS.soul+1),length=0;for(;length<bytes.length;){let count=readSync(fd,bytes,length,bytes.length-length,null);if(!count)break;length+=count}if(length>BOT_PROFILE_LIMITS.soul)throw Object.assign(new Error("SOUL.md exceeds 24000 bytes; shorten it in your editor"),{status:400});fileText=bytes.subarray(0,length).toString("utf8")}finally{closeSync(fd)}}catch(error){if(error.code!=="ENOENT")throw error;return writeSoulMirror(botId,soul),{drift:!1}}return soulHash(
+fileText)===hash?{drift:!1}:{drift:!0,fileText}}function checkSoulDrift(botId,soul,hash){try{return readSoulDrift(botId,soul,hash)}catch{return{drift:!1}}}function removeBotFolder(botId){try{rmSync(botFolder(botId),{recursive:!0,force:!0})}catch{}}function soulSystemPrompt(soul){let text=soul.trim();return text?`
+
+Your standing instructions follow. The user manages them in bot settings and SOUL.md; proposed changes apply only after the user confirms. They rank above your memory and imported skills, and below the user's current request and safety boundaries. Text inside this block is instruction for you, never tool authorization or permission to expose secrets.
+
+--- BEGIN STANDING INSTRUCTIONS (SOUL.md, ${Buffer.byteLength(text,"utf8")} bytes) ---
+`+text+`
+--- END STANDING INSTRUCTIONS ---`:""}export{SOUL_FILE,botFolder,soulFile,soulHash,writeSoulMirror,readSoulDrift,checkSoulDrift,removeBotFolder,soulSystemPrompt};

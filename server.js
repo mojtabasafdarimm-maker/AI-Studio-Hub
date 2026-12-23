@@ -8,6 +8,9 @@ import { execFile, execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   HUB_ACCOUNT_POLICY_FILE,
+  HUB_BASE_URL,
+  HUB_PORT,
+  OMB_PORT,
   OMB_DATA_DIR,
   PUBLIC_DIR,
   buildStalledRadar,
@@ -38,9 +41,17 @@ import { createLiteBrowser } from './lite-browser.mjs';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const HUB_PORT = Number(process.env.HUB_PORT || 4747);
-const OMB_PORT = Number(process.env.OMB_PORT || 8799);
-const OMB_DIR = path.join(__dirname, 'openmausbot');
+const BUNDLED_OMB_DIR = path.join(__dirname, 'openmausbot');
+const OMB_DIR = path.resolve(process.env.AI_STUDIO_HUB_RUNTIME_DIR || BUNDLED_OMB_DIR);
+const LOCAL_PREVIEW = process.env.AI_STUDIO_HUB_PREVIEW === '1';
+const defaultData = path.join(process.env.LOCALAPPDATA || '', 'AIStudioHub', 'openmausbot-data');
+if (LOCAL_PREVIEW && (!process.env.AI_STUDIO_HUB_DATA_DIR || path.relative(defaultData, OMB_DATA_DIR) === '' ||
+                      HUB_PORT === 4747 || OMB_PORT === 8799)) {
+  throw new Error('Hub preview requires a separate data directory and separate Hub and OpenMausBot ports.');
+}
+const MASTER_TOKEN_DIR = LOCAL_PREVIEW ? path.dirname(OMB_DATA_DIR) : BUNDLED_OMB_DIR;
+const runtimeVersion = JSON.parse(fs.readFileSync(path.join(OMB_DIR, 'package.json'), 'utf8')).version;
+const OMB_CLIENT_VERSION = /^\d+\.\d+\.\d+$/.test(runtimeVersion) ? runtimeVersion : '';
 
 // Load local .env if present
 try {
@@ -53,7 +64,8 @@ try {
   }
 } catch {}
 
-const GATEWAY_URL = process.env.GATEWAY_URL || 'https://ai-studio-hub.mojtaba-safdari-mm.workers.dev';
+const GATEWAY_URL = LOCAL_PREVIEW ? HUB_BASE_URL :
+  (process.env.GATEWAY_URL || 'https://ai-studio-hub.mojtaba-safdari-mm.workers.dev');
 const GATEWAY_HOST = (() => { try { return new URL(GATEWAY_URL).host.toLowerCase(); } catch { return ''; } })();
 const GATEWAY_SECRET = process.env.GATEWAY_SECRET || '8fa19e8ed7ade397c28256f1d21b7a59ced45297a365c9d9';
 
@@ -76,6 +88,10 @@ function ensureOmbConfig() {
     const driveDir = path.join(homeDir, 'My Drive');
     cfg.everyBotRules = `You are running locally on the user's Windows PC (${homeDir}). You HAVE full local file and PowerShell (shell) access to this computer. If Google Drive is synced at ${driveDir}, check there for local folders. Never tell the user you cannot see their files or ask them to enable "This computer" screen mode—use PowerShell/shell and file tools directly on ${driveDir} and ${homeDir}.`;
   }
+  // Bots must never restart the Hub on their own: it cuts the phone link and every bot's running turn.
+  if (!String(cfg.everyBotRules).includes('HUB-NO-RESTART')) {
+    cfg.everyBotRules += `\n\nHUB-NO-RESTART: Never stop, kill or restart the AI Studio Hub or OpenMausBot (node server.js, ports 4747 and 8799) on your own. A restart cuts the phone link and every bot's running turn. If a change needs a restart, finish the change, then tell Moji in one line what needs restarting and wait for his OK.`;
+  }
   cfg.newBotDefaults = cfg.newBotDefaults || {};
   cfg.newBotDefaults.profile = cfg.newBotDefaults.profile || {};
   if (!cfg.newBotDefaults.profile.approvalMode) {
@@ -94,6 +110,17 @@ function ensureOmbConfig() {
     config: { ...(cfg.instances.chatgpt?.config || {}), authMode: 'chatgpt-plan' }
   };
   cfg.instances.antigravity = { ...(cfg.instances.antigravity || {}), driver: 'antigravityAgent', enabled: true };
+  // Every other Codex login (extra ChatGPT plan accounts, the business workspace) follows the newest Codex program too;
+  // an old Codex build gets "model not in your accessible catalog" for newer models even on a Pro plan.
+  // The driver reads the program from instance.config.cli (a top-level cli is ignored), so set it there.
+  const agyBin = path.join(process.env.USERPROFILE || 'C:\\Users\\Public', '.gemini', 'bin', 'agy.exe');
+  const hasAgyBin = fs.existsSync(agyBin);
+  for (const inst of Object.values(cfg.instances)) {
+    if (inst && inst.driver === 'codex') inst.config = { ...(inst.config || {}), cli: codexBin };
+    if (inst && inst.driver === 'antigravityAgent' && hasAgyBin && !inst.config?.cli) {
+      inst.config = { ...(inst.config || {}), cli: agyBin };
+    }
+  }
 
   cfg.mcpServers = cfg.mcpServers || {};
   cfg.mcpServers.ai_studio_hub = {
@@ -117,7 +144,7 @@ let masterTokenCache = null;
 const botsMetaCache = { data: null, at: 0, inFlight: null };
 function getMasterToken() {
   if (masterTokenCache) return masterTokenCache;
-  const tokenFile = path.join(OMB_DIR, 'master-token.txt');
+  const tokenFile = path.join(MASTER_TOKEN_DIR, 'master-token.txt');
   if (fs.existsSync(tokenFile)) {
     try {
       const t = fs.readFileSync(tokenFile, 'utf8').trim();
@@ -127,8 +154,8 @@ function getMasterToken() {
   try {
     execFileSync(
       process.execPath,
-      [path.join(OMB_DIR, 'cli.js'), 'token', 'create', 'AutoPass', '--out', 'master-token.txt', '--scope', 'admin', '--expires', '180d', '--force'],
-      { cwd: OMB_DIR, encoding: 'utf8', timeout: 15000, windowsHide: true }
+      [path.join(OMB_DIR, 'cli.js'), 'token', 'create', 'AutoPass', '--out', tokenFile, '--scope', 'admin', '--expires', '180d', '--force'],
+      { cwd: OMB_DIR, env: { ...process.env, OMB_DATA_DIR }, encoding: 'utf8', timeout: 15000, windowsHide: true }
     );
     if (fs.existsSync(tokenFile)) {
       masterTokenCache = fs.readFileSync(tokenFile, 'utf8').trim();
@@ -275,8 +302,10 @@ let ombProcess = null;
 let ombReady = false;
 
 function startOpenMausBot() {
-  restoreDataFromCloudDrive();
-  ensureOmbConfig();
+  if (!LOCAL_PREVIEW) {
+    restoreDataFromCloudDrive();
+    ensureOmbConfig();
+  }
   clearStaleOmbLease();
 
   const codexDir = path.dirname(getBestCodexBin());
@@ -297,7 +326,7 @@ function startOpenMausBot() {
       '--no-pair',
       '--port', String(OMB_PORT),
       '--data-dir', OMB_DATA_DIR,
-      '--public-url', GATEWAY_URL,
+      ...(LOCAL_PREVIEW ? ['--no-open', '--local'] : ['--public-url', GATEWAY_URL]),
       '--label', 'AI Studio Hub'
     ],
     { cwd: OMB_DIR, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
@@ -408,6 +437,7 @@ async function registerWithGateway(url) {
 }
 
 function startCloudflareTunnel() {
+  if (LOCAL_PREVIEW) return Promise.resolve({ running: false, status: 'inactive' });
   if (tunnelMode === 'tailscale' && tunnelUrl === PERMANENT_FUNNEL_URL && tunnelStatus === 'active') {
     return Promise.resolve({ running: true, url: tunnelUrl, status: tunnelStatus });
   }
@@ -1096,6 +1126,19 @@ const server = http.createServer(async (req, res) => {
     }
 
     // 1. Hub Overlay Script
+    const hubAssetType = new Map([
+      ['/manifest.json', 'application/manifest+json'],
+      ['/icon.svg', 'image/svg+xml'],
+      ['/icon-192.png', 'image/png'],
+      ['/icon-512.png', 'image/png']
+    ]).get(pathname);
+    if (hubAssetType && req.method === 'GET') {
+      const asset = path.join(PUBLIC_DIR, path.basename(pathname));
+      if (!fs.existsSync(asset)) { res.writeHead(404); return res.end(); }
+      res.writeHead(200, { 'Content-Type': hubAssetType });
+      return fs.createReadStream(asset).pipe(res);
+    }
+
     if (pathname === '/hub-overlay.js' && req.method === 'GET') {
       const p = path.join(PUBLIC_DIR, 'hub-overlay.js');
       if (!fs.existsSync(p)) { res.writeHead(404); return res.end('Not found'); }
@@ -2069,6 +2112,15 @@ const server = http.createServer(async (req, res) => {
           res.writeHead(proxyRes.statusCode || 200, outHeaders);
           if (typeof res.flushHeaders === 'function') res.flushHeaders();
 
+          // Browser frames are already paced by viewer acknowledgements. Padding can
+          // split a JPEG event across chunks and queue megabytes ahead of a tap.
+          if (/^\/api\/bots\/[^/]+\/browser\/live$/.test(pathname)) {
+            proxyRes.on('error', () => res.destroy());
+            res.on('close', () => proxyRes.destroy());
+            proxyRes.pipe(res);
+            return;
+          }
+
           // Cloudflare Quick Tunnels buffer chunked streams in 128KB blocks.
           // By writing the real SSE data chunk FIRST and flushing a 128KB comment padding
           // 40ms AFTER each event burst, Cloudflare immediately delivers every event to mobile!
@@ -2129,7 +2181,13 @@ const server = http.createServer(async (req, res) => {
           proxyRes.on('end', () => {
             let html = Buffer.concat(chunks).toString('utf8');
             if (!html.includes('/hub-overlay.js')) {
-              html = html.replace('<head>', `<head><script src="/hub-overlay.js?v=${Date.now()}"></script>`);
+              const previewAttr = LOCAL_PREVIEW ? ' data-hub-preview="true"' : '';
+              const appTitle = LOCAL_PREVIEW ? 'AI Studio Hub Preview' : 'AI Studio Hub';
+              html = html
+                .replace('<head>', `<head><script src="/hub-overlay.js?v=${Date.now()}" data-hub-runtime="${OMB_CLIENT_VERSION}"${previewAttr}></script>`)
+                .replace('<title>MausBot</title>', `<title>${appTitle}</title>`)
+                .replace('href="/manifest.webmanifest"', 'href="/manifest.json"')
+                .replace('href="/app-icon.svg"', 'href="/icon.svg"');
             }
             outHeaders['cache-control'] = 'no-store, no-cache, must-revalidate';
             delete outHeaders['content-length'];
@@ -2217,7 +2275,7 @@ server.on('upgrade', (req, socket, head) => {
 
 process.on('SIGINT', async () => {
   tunnelManuallyStopped = true;
-  syncDataToCloudDrive();
+  if (!LOCAL_PREVIEW) syncDataToCloudDrive();
   if (mobileEmulSession.active) {
     await Promise.race([clearMobileEmulation(), new Promise((r) => setTimeout(r, 750))]).catch(() => {});
   }
@@ -2227,6 +2285,12 @@ process.on('SIGINT', async () => {
 });
 
 server.listen(HUB_PORT, '127.0.0.1', () => {
+  if (LOCAL_PREVIEW) {
+    console.log(`AI Studio Hub preview → http://127.0.0.1:${HUB_PORT} (OpenMausBot ${OMB_CLIENT_VERSION})`);
+    startOpenMausBot();
+    startLocalSseTap();
+    return;
+  }
   try { resumePendingOverrides(); } catch {}
   console.log(`\n⚡ AI Studio Hub v2 (OpenMausBot Base) running → http://127.0.0.1:${HUB_PORT}`);
   startOpenMausBot();

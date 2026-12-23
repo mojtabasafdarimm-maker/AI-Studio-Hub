@@ -13,7 +13,7 @@ import { disabledHubAccounts } from './openmausbot/dist-server/hub-account-polic
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { DATA_DIR, HUB_ACCOUNT_POLICY_FILE, OMB_DATA_DIR } from './hub-core.mjs';
+import { DATA_DIR, HUB_ACCOUNT_POLICY_FILE, OMB_DATA_DIR, HUB_PORT, OMB_PORT } from './hub-core.mjs';
 import { loadPolicy, geminiBlocked, isGeminiSel } from './hub-router.mjs';
 
 const STATE_FILE = path.join(DATA_DIR, 'watchdog-state.json');
@@ -79,7 +79,7 @@ function saveState(state) {
   fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2), 'utf8');
 }
 
-let ctx = { hubPort: 4747, ombPort: 8799, getToken: () => '' };
+let ctx = { hubPort: HUB_PORT, ombPort: OMB_PORT, getToken: () => '' };
 let timer = null;
 let lastRun = { at: null, ms: null, error: null, moved: 0, restored: 0 };
 let running = false;

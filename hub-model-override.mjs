@@ -10,10 +10,9 @@ import { disabledHubAccounts, isHubAccountAllowed } from './openmausbot/dist-ser
 // =============================================================================
 import fs from 'node:fs';
 import path from 'node:path';
-import { DATA_DIR, HUB_ACCOUNT_POLICY_FILE, OMB_DATA_DIR } from './hub-core.mjs';
+import { DATA_DIR, HUB_ACCOUNT_POLICY_FILE, OMB_DATA_DIR, OMB_BASE_URL as OMB } from './hub-core.mjs';
 import { geminiBlocked, isGeminiSel } from './hub-router.mjs';
 
-const OMB = 'http://127.0.0.1:8799';
 const STATE_FILE = path.join(DATA_DIR, 'model-overrides.json');
 const POLL_MS = 5000;
 const MAX_WAIT_MS = 6 * 3600 * 1000;
@@ -37,7 +36,7 @@ const norm = (s) => String(s || '').toLowerCase()
 
 const FAMILIES = ['fable', 'opus', 'sonnet', 'flash', 'neon', 'argon', 'helium', 'hydrogen', 'sol', 'astra', 'terra', 'luna', 'orchestrator', 'gpt oss'];
 const isBlockedModel = (id, label) => (geminiBlocked() && isGeminiSel('', `${id || ''} ${label || ''}`)) || /carbon|haiku|hydrogen/i.test(`${id || ''} ${label || ''}`) || id === 'gemini-pro-orchestrator';
-const VENDOR_DEFAULTS = { claude: 'claude-opus-5-5', gemini: 'gemini-4-neon', gpt: 'gpt-6.2-sol', codex: 'gpt-6.2-sol', chatgpt: 'gpt-6.2-sol' };
+const VENDOR_DEFAULTS = { claude: 'claude-opus-5-6', gemini: 'gemini-4-neon', gpt: 'gpt-6.2-sol', codex: 'gpt-6.2-sol', chatgpt: 'gpt-6.2-sol' };
 
 function isVariant(label) { return /\(1m\)|· fast|\+priority/i.test(label); }
 function verOf(label) {

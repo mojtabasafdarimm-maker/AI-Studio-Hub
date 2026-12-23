@@ -13,14 +13,42 @@
   const origFetch = window.fetch.bind(window);
   const NativeEventSource = window.EventSource;
   const activeEventSources = new Set();
-  const modules = document.createElement('script');
-  modules.type = 'importmap';
-  const chatModule = '/assets/App-CZ0Jr5zI.js';
-  modules.textContent = JSON.stringify({ imports: {
-    [chatModule]: chatModule + '?hub-layout-2',
-    [chatModule + '?mobilebrowser-20261124e']: chatModule + '?hub-layout-2'
-  } });
-  document.head.append(modules);
+  const runtimeVersion = document.currentScript?.dataset.hubRuntime || '0.1.165';
+  const isPreview = document.currentScript?.dataset.hubPreview === 'true';
+  const hubTitle = isPreview ? 'AI Studio Hub Preview' : 'AI Studio Hub';
+  const legacyLayout = runtimeVersion === '0.1.165';
+  const patchedModules = legacyLayout ? [
+    ['/assets/App-CZ0Jr5zI.js', 'hub-layout-2'],
+    ['/assets/BrowserPanel-BR0i_LEz.js', 'hub-input-1']
+  ] : runtimeVersion === '0.1.215' ? [
+    ['/assets/LiveDesktop-D-IzezDN.js', 'hub-input-1']
+  ] : runtimeVersion === '0.1.201' ? [
+    ['/assets/LiveDesktop-CjMvuZ6A.js', 'hub-input-1']
+  ] : [];
+  if (patchedModules.length) {
+    const imports = {};
+    for (const [url, revision] of patchedModules) {
+      imports[url] = url + '?' + revision;
+      if (legacyLayout) imports[url + '?mobilebrowser-20261124e'] = imports[url];
+    }
+    const modules = document.createElement('script');
+    modules.type = 'importmap';
+    modules.textContent = JSON.stringify({ imports });
+    document.head.append(modules);
+  }
+  function brandTitle() {
+    const title = document.querySelector('title');
+    if (!title) return;
+    const brand = () => {
+      const branded = title.textContent.replace(/(?:Open)?MausBot/g, hubTitle);
+      if (branded !== title.textContent) title.textContent = branded;
+    };
+    new MutationObserver(brand).observe(title, { childList: true, characterData: true, subtree: true });
+    brand();
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', brandTitle, { once: true });
+  } else brandTitle();
   let onLiveBotEvent = null;
 
   class HubPolledEventSource {
@@ -392,6 +420,7 @@
     .ash-input:focus {
       border-color: #8b5cf6;
     }
+    ${legacyLayout ? `
     /* Wide, colorful, scannable AI response layout (desktop + mobile) */
     :root {
       --chat-bubble-max: 54rem !important;
@@ -570,6 +599,7 @@
         max-width: 88% !important;
       }
     }
+    ` : ''}
     @media (max-width: 768px) {
       .ash-mob-input {
         font-size: 16px !important;
@@ -768,7 +798,7 @@
     <div id="ash-drawer" onclick="event.stopPropagation()">
       <div class="ash-head">
         <div>
-          <div style="font-weight:800; font-size:14px;">⚡ AI Studio Hub</div>
+          <div style="font-weight:800; font-size:14px;">⚡ ${hubTitle}</div>
           <div style="font-size:11px; color:#94a3b8;">OpenMausBot + Antigravity / Codex Bridge</div>
         </div>
         <div style="display:flex; gap:6px;">
@@ -1403,6 +1433,8 @@
     const id = String(modelId || '').trim();
     if (!id) return '';
     const map = {
+      'claude-opus-5-6': 'Claude Opus 5.6',
+      'claude-sonnet-5-6': 'Claude Sonnet 5.6',
       'claude-opus-5-5': 'Claude Opus 5.5',
       'claude-sonnet-5-5': 'Claude Sonnet 5.5',
       'claude-haiku-5-5': 'Claude Haiku 5.5',

@@ -16,10 +16,14 @@ const __dirname = path.dirname(__filename);
 
 export const HOME = os.homedir();
 export const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
-export const DATA_DIR = path.join(LOCAL_APPDATA, 'AIStudioHub');
+export const DATA_DIR = path.resolve(process.env.AI_STUDIO_HUB_DATA_DIR || path.join(LOCAL_APPDATA, 'AIStudioHub'));
 export const PUBLIC_DIR = path.join(__dirname, 'public');
 export const HUB_ACCOUNT_POLICY_FILE = path.join(DATA_DIR, 'hub-account-policy.json');
-export const OMB_DATA_DIR = path.join(DATA_DIR, 'openmausbot-data');
+export const OMB_DATA_DIR = path.resolve(process.env.AI_STUDIO_HUB_OMB_DATA_DIR || path.join(DATA_DIR, 'openmausbot-data'));
+export const HUB_PORT = Number(process.env.HUB_PORT || 4747);
+export const OMB_PORT = Number(process.env.OMB_PORT || 8799);
+export const HUB_BASE_URL = `http://127.0.0.1:${HUB_PORT}`;
+export const OMB_BASE_URL = `http://127.0.0.1:${OMB_PORT}`;
 export const MUSE_STATE_FILE = path.join(DATA_DIR, 'muse_state.json');
 export const MUSE_CAL_DIR = path.join(DATA_DIR, 'calendars');
 
@@ -927,7 +931,7 @@ export async function getUnifiedAccountAllowances(options) {
   };
 }
 
-async function getAccountAllowances({ ombBaseUrl = 'http://127.0.0.1:8799', refresh = false, authHeaders = {} } = {}) {
+async function getAccountAllowances({ ombBaseUrl = OMB_BASE_URL, refresh = false, authHeaders = {} } = {}) {
   if (!refresh && allowancesMemCache.value && (Date.now() - allowancesMemCache.at) < ALLOWANCES_TTL_MS) {
     return allowancesMemCache.value;
   }
