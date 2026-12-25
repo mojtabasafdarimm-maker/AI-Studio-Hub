@@ -5,7 +5,10 @@ import { disabledHubAccounts } from './openmausbot/dist-server/hub-account-polic
 //   1. Quota guard: moves a bot off an account that is nearly empty (<= lowPercent) onto the best
 //      fallback account, remembers where it came from, and moves it back once the original account
 //      has recovered (>= restorePercent). Respects the model policy (Neon for heavy work, Flash for light,
-//      never Argon, never auto-spend Codex/Claude/API credits, Codex reserved for GlenNeely).
+//      never Argon, never pay-per-use API accounts, Codex reserved for GlenNeely).
+//      Last resort (approved by Moji): only while Gemini is blocked and every normal fallback is out, a bot
+//      may move to the Claude subscription, then to Codex while Codex still has 50% or more. It leaves
+//      Codex again as soon as Codex drops below that, and goes home when its own account recovers.
 //   2. Attention feed: collects things that need Moji (questions waiting on him, stuck or failed hand-offs,
 //      failed runs, failed routines, quota moves, empty accounts) with stable keys so each item is
 //      reported once. khadang's existing alert routine reads it through the hub_attention MCP tool.
@@ -14,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { DATA_DIR, HUB_ACCOUNT_POLICY_FILE, OMB_DATA_DIR, HUB_PORT, OMB_PORT } from './hub-core.mjs';
-import { loadPolicy, geminiBlocked, isGeminiSel } from './hub-router.mjs';
+import { loadPolicy, geminiBlocked, isGeminiSel, modelTier } from './hub-router.mjs';
 import { openBrowserRequests } from './browser-help.mjs';
 
 const STATE_FILE = path.join(DATA_DIR, 'watchdog-state.json');
@@ -32,7 +35,7 @@ export const DEFAULT_WATCHDOG_CONFIG = {
   stuckHours: 2,          // a hand-off still "running" after this long is flagged
   excludeBots: [],        // bot names or ids the quota guard must never touch
   fixedBots: [],          // bot ids pinned to their chosen model (mode "fixed"); every other bot is "auto"
-  // Fallback chains per tier. Only subscription accounts; Codex/Claude/API are never auto-spent.
+  // Fallback chains per tier. Only subscription accounts; Claude and Codex are in lastResort below.
   fallbacks: {
     heavy: [
       { instanceId: 'antigravity-803cef99-77bf-4686-b428-149233bd1050', model: 'gemini-pro-orchestrator-neon' },
@@ -49,7 +52,24 @@ export const DEFAULT_WATCHDOG_CONFIG = {
       { instanceId: 'antigravity', model: 'gemini-3.8-flash' },
       { instanceId: 'antigravity-78fdf303-92f9-41a2-bc00-5fc57f32c39c', model: 'gemini-3.8-flash' }
     ]
-  }
+  },
+  // Tried in order, only while Gemini is blocked and no fallback above has room. The first listed model
+  // the account really offers is used. minPercent: stay off, and leave, an account below this. [] = off.
+  lastResort: [
+    {
+      instanceId: 'claude-4555334c-65b2-45bf-b8ac-49bb946b7364',
+      models: {
+        heavy: ['claude-opus-5-5', 'claude-sonnet-5-5'],
+        standard: ['claude-sonnet-5-5', 'claude-sonnet-5'],
+        light: ['claude-sonnet-5-5', 'claude-sonnet-5']
+      }
+    },
+    {
+      instanceId: 'codex', // GlenNeely's account: borrowed only while plenty is left
+      minPercent: 50,
+      models: { heavy: ['gpt-6.2-sol'], standard: ['gpt-6-luna'], light: ['gpt-6-luna'] }
+    }
+  ]
 };
 
 export function loadWatchdogConfig() {
@@ -111,11 +131,23 @@ export function headroomFor(account, model = '') {
   return windowsMin([account.fiveHour, account.weekly]);
 }
 
-function tierOf(model, policy) {
-  for (const t of policy.modelTiers || []) {
-    try { if (new RegExp(t.match, 'i').test(model)) return t.tier; } catch {}
+/** The first last-resort account with room for this tier, or null. Never an API, disabled or signed-out account. */
+export function pickLastResort({ tier, currentInstanceId, accounts, cfg, policy, stale = false }) {
+  if (stale || !geminiBlocked()) return null; // old quota numbers are not good enough to borrow Codex
+  const avoid = (policy.avoidModels || []).map((m) => String(m).toLowerCase());
+  for (const c of cfg.lastResort || []) {
+    const acct = accounts.get(c.instanceId);
+    if (!acct || c.instanceId === currentInstanceId || acct.access === 'api' || (policy.avoidInstances || []).includes(c.instanceId)) continue;
+    if (acct.authenticated === false || acct.enabled === false || (acct.providerState && acct.providerState !== 'available')) continue;
+    const offered = new Set((acct.availableModels || []).map((m) => m.id));
+    const model = (c.models?.[tier] || c.models?.standard || []).find((m) =>
+      offered.has(m) && !isGeminiSel(c.instanceId, m) && !avoid.some((a) => m.toLowerCase().includes(a)));
+    const head = model ? headroomFor(acct, model) : null;
+    if (head !== null && head >= Math.max(c.minPercent || 0, cfg.minTargetPercent)) {
+      return { instanceId: c.instanceId, model, head, lastResort: true };
+    }
   }
-  return 'standard';
+  return null;
 }
 
 const sameSel = (a, b) => a && b && a.instanceId === b.instanceId && a.model === b.model;
@@ -158,14 +190,16 @@ async function quotaGuard(state, cfg, bots, allowances, policy) {
       continue;
     }
 
-    // Never restore back onto a retired/blocked model (e.g. Carbon or Haiku).
-    if (rec && (/carbon|haiku|hydrogen/i.test(rec.from?.model || '') || rec.from?.model === 'gemini-pro-orchestrator' || (geminiBlocked() && isGeminiSel(rec.from?.instanceId, rec.from?.model)))) {
+    // Never restore back onto a retired/blocked model (e.g. Carbon or Haiku). A last-resort move out of
+    // blocked Gemini keeps its record, so the bot can go home once Gemini is allowed again.
+    const homeBlocked = Boolean(rec && geminiBlocked() && isGeminiSel(rec.from?.instanceId, rec.from?.model));
+    if (rec && (/carbon|haiku|hydrogen/i.test(rec.from?.model || '') || rec.from?.model === 'gemini-pro-orchestrator' || (homeBlocked && !rec.lastResort))) {
       delete state.moves[bot.id];
       continue;
     }
 
     // Restore when the original account has recovered.
-    if (rec) {
+    if (rec && !homeBlocked) {
       const origHead = headroomFor(accounts.get(rec.from.instanceId), rec.from.model);
       if (origHead !== null && origHead >= cfg.restorePercent && now - rec.at >= cfg.minMinutesBeforeRestore * 60000) {
         try {
@@ -182,32 +216,44 @@ async function quotaGuard(state, cfg, bots, allowances, policy) {
         } catch (e) {
           state.log.push({ at: now, bot: bot.name, event: 'restore-failed', error: e.message });
         }
+        continue;
       }
-      continue;
     }
 
     const acct = accounts.get(sel.instanceId);
     if (!acct) continue; // API-key / unknown instances are not metered here
     const head = headroomFor(acct, sel.model);
-    if (head === null || head > cfg.lowPercent) continue;
+    // A bot borrowing Codex gives it back as soon as Codex is under its limit.
+    const borrowLimit = rec?.lastResort ? (cfg.lastResort || []).find((c) => c.instanceId === sel.instanceId)?.minPercent || 0 : 0;
+    const giveBack = head !== null && !allowances.stale && head < borrowLimit;
+    if (head === null || (head > cfg.lowPercent && !giveBack)) continue;
     // Only the 5-hour window is low and it refills very soon: wait instead of churning.
     const weeklyOk = (acct.weekly?.remainingPercent ?? 100) > cfg.lowPercent;
     const fiveResetMin = typeof acct.fiveHour?.hoursUntilReset === 'number' ? acct.fiveHour.hoursUntilReset * 60 : null;
-    if (weeklyOk && fiveResetMin !== null && fiveResetMin <= cfg.resetSoonMinutes && !(acct.driver === 'antigravity' && /claude|gpt/i.test(sel.model))) continue;
+    if (!giveBack && weeklyOk && fiveResetMin !== null && fiveResetMin <= cfg.resetSoonMinutes && !(acct.driver === 'antigravity' && /claude|gpt/i.test(sel.model))) continue;
 
     // GlenNeely keeps Codex unless Codex is truly empty.
     const reservedHere = (reserve[sel.instanceId] || []).some((n) => String(n).toLowerCase() === String(bot.name || '').toLowerCase());
     if (reservedHere && head > 2) continue;
 
-    const tier = tierOf(sel.model, policy);
+    const tier = modelTier({ id: rec?.from?.model || sel.model }, policy); // a moved bot keeps its home tier
     const chain = (cfg.fallbacks?.[tier] || cfg.fallbacks?.standard || []).filter((c) => c.instanceId !== sel.instanceId);
     const avoid = (policy.avoidModels || []).map((m) => String(m).toLowerCase());
-    const target = chain
+    let target = chain
       .filter((c) => !(geminiBlocked() && isGeminiSel(c.instanceId, c.model)) && !/carbon|haiku|hydrogen/i.test(c.model) && c.model !== 'gemini-pro-orchestrator' && !avoid.some((a) => c.model.toLowerCase().includes(a)))
       .map((c) => ({ ...c, head: headroomFor(accounts.get(c.instanceId), c.model) }))
-      .find((c) => c.head !== null && c.head >= cfg.minTargetPercent && accounts.get(c.instanceId)?.authenticated !== false);
+      .find((c) => c.head !== null && c.head >= cfg.minTargetPercent && accounts.get(c.instanceId)?.authenticated !== false)
+      || pickLastResort({ tier, currentInstanceId: sel.instanceId, accounts, cfg, policy, stale: allowances.stale });
 
     const key = `low:${bot.id}:${sel.instanceId}`;
+    // Codex must be given back even with nowhere good to go: home, or wait on another last-resort account.
+    if (!target && giveBack) {
+      const wait = (cfg.lastResort || []).find((c) => c.instanceId !== sel.instanceId && accounts.has(c.instanceId));
+      const model = wait && (wait.models?.[tier] || []).find((m) => (accounts.get(wait.instanceId).availableModels || []).some((a) => a.id === m));
+      if (!homeBlocked && accounts.has(rec.from.instanceId)) target = { ...rec.from };
+      else if (model) target = { instanceId: wait.instanceId, model, lastResort: true };
+      if (target) target.head = headroomFor(accounts.get(target.instanceId), target.model);
+    }
     if (!target) {
       upsertItem(state, key, {
         kind: 'quota-stuck', severity: 'urgent', botId: bot.id, threadId: bot.threadId,
@@ -218,16 +264,19 @@ async function quotaGuard(state, cfg, bots, allowances, policy) {
     }
 
     const to = { instanceId: target.instanceId, model: target.model };
+    const home = rec?.from || { ...sel };
+    const homeLabel = accounts.get(home.instanceId)?.displayName || home.instanceId;
     try {
-      await patchBotModel(bot, to);
-      state.moves[bot.id] = { at: now, from: { ...sel }, to, reason: `${acct.displayName} at ${Math.round(head)}%` };
+      await patchBotModel(bot, sameSel(to, home) ? home : to);
+      if (sameSel(to, home)) delete state.moves[bot.id];
+      else state.moves[bot.id] = { at: now, from: home, to, reason: `${acct.displayName} at ${Math.round(head)}%`, ...(target.lastResort && { lastResort: true }) };
       moved++;
       const tLabel = accounts.get(target.instanceId)?.displayName || target.instanceId;
       state.log.push({ at: now, bot: bot.name, event: 'moved', from: sel, to, headroom: head });
       upsertItem(state, `move:${bot.id}:${now}`, {
         kind: 'quota-moved', severity: 'normal', botId: bot.id, threadId: bot.threadId,
-        title: `Moved ${bot.name} to ${tLabel}`,
-        detail: `${acct.displayName} was down to ${Math.round(head)}%. ${bot.name} now uses ${target.model} on ${tLabel} (${Math.round(target.head)}% left) and moves back automatically when ${acct.displayName} recovers.`
+        title: `Moved ${bot.name} to ${tLabel}${target.lastResort ? ' (last resort)' : ''}`,
+        detail: `${acct.displayName} was down to ${Math.round(head)}%${target.lastResort ? ' and no Google account can be used' : ''}. ${bot.name} now uses ${target.model} on ${tLabel} (${Math.round(target.head ?? 0)}% left)${sameSel(to, home) ? '.' : ` and moves back automatically when ${homeLabel} recovers${geminiBlocked() && isGeminiSel(home.instanceId, home.model) ? ' and Gemini is allowed again' : ''}.`}`
       });
     } catch (e) {
       state.log.push({ at: now, bot: bot.name, event: 'move-failed', error: e.message });
@@ -554,7 +603,8 @@ export async function setBotMode(botId, mode) {
       const bots = (await getJson(`http://127.0.0.1:${ctx.ombPort}/api/bots`)).bots || [];
       const bot = bots.find((b) => b.id === botId);
       const disabledSet = new Set(disabledHubAccounts(HUB_ACCOUNT_POLICY_FILE));
-      if (bot && !disabledSet.has(rec.from?.instanceId)) { await patchBotModel(bot, rec.from); restored = true; }
+      const homeBlocked = geminiBlocked() && isGeminiSel(rec.from?.instanceId, rec.from?.model);
+      if (bot && !homeBlocked && !disabledSet.has(rec.from?.instanceId)) { await patchBotModel(bot, rec.from); restored = true; }
       delete state.moves[botId];
       saveState(state);
     }
