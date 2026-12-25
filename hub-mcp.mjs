@@ -2,13 +2,14 @@
 // • hub_stalled_tasks: Unfinished/stalled tasks across Antigravity, Codex, and VS Code
 // • hub_search_conversations: Full-text search across all native chats
 // • hub_read_conversation: Read recent turns from any native Antigravity/Codex/VS Code chat
-// • hub_quota_status: Real-time Antigravity & Codex 5h/7d quotas + Auto-Pilot recommendation
+// • hub_quota_status: What is left on every account, one line each; hub_account_allowances has the details
 // • hub_calendar_and_reminders: Check upcoming calendar events & reminders, or add a reminder
 import readline from 'node:readline';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import {
+  HUB_BASE_URL,
   OMB_DATA_DIR,
   buildStalledRadar,
   findAgyBin,
@@ -26,12 +27,12 @@ import { applyRoute, routeTask } from './hub-router.mjs';
 const TOOLS = [
   {
     name: 'hub_stalled_tasks',
-    description: 'Scan all recent conversations across Antigravity, Codex CLI, and VS Code to find tasks the user started and left unfinished or paused mid-flight.',
+    description: 'Find work left unfinished in the other AI apps on this PC (Antigravity, Codex, VS Code): up to 12 chats, each with the reason it looks unfinished. Then use hub_read_conversation with its id. For stuck or failed work of the bots in this Hub, use hub_attention instead.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }
   },
   {
     name: 'hub_search_conversations',
-    description: 'Search across all native Antigravity, Codex, and VS Code conversations by keyword or topic.',
+    description: 'Search past chats in the other AI apps on this PC (Antigravity, Codex, VS Code) by keywords, English or Persian. Returns ids, titles and snippets, best match first. Not for chats with bots in this Hub: those are in session_search.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -43,35 +44,35 @@ const TOOLS = [
   },
   {
     name: 'hub_read_conversation',
-    description: 'Read the recent messages of a native Antigravity, Codex, or VS Code conversation by its thread ID so you can summarize it or continue the work.',
+    description: 'Read the latest messages of one Antigravity, Codex or VS Code chat. Long messages are shortened, the newest two least. Get the id from hub_search_conversations or hub_stalled_tasks first.',
     inputSchema: {
       type: 'object',
       properties: {
         threadId: { type: 'string', description: 'Thread ID returned by hub_search_conversations or hub_stalled_tasks' },
-        maxMessages: { type: 'number', description: 'Max recent messages to read (default 20)' }
+        maxMessages: { type: 'number', description: 'How many of the latest messages to read (default 20, most 40). Ask for 1 to 3 to get them nearly in full.' }
       },
       required: ['threadId']
     }
   },
   {
     name: 'hub_send_prompt',
-    description: 'Send a prompt directly into an existing native Antigravity, Codex, or VS Code conversation by its thread ID and return the reply.',
+    description: 'Continue an existing Antigravity, Codex or VS Code chat: runs that app on this PC with full access to its files, waits up to 5 minutes and returns the reply. Use it only when Moji asked for that chat to go on. To give work to a bot in this Hub use coordinate_bots. If it reports a time-out the work may be half done: read the chat before sending again.',
     inputSchema: {
       type: 'object',
       properties: {
         threadId: { type: 'string', description: 'Thread ID (e.g. agy-... or codex-... or vscode-...) from hub_search_conversations' },
-        prompt: { type: 'string', description: 'The prompt/message to send into that conversation' }
+        prompt: { type: 'string', description: 'What to do next, complete enough to act on without any other context' }
       },
       required: ['threadId', 'prompt']
     }
   },
   {
     name: 'hub_quota_status',
-    description: 'Get live remaining allowances, per-model quotas, and exact reset times across ALL connected accounts (OpenAI Codex + all Google Gemini / Antigravity accounts) plus smart routing recommendations.',
+    description: 'How much AI quota is left: one short line per connected account (Claude, Codex, Google) with 5-hour and weekly percent left, when each resets, and which account is best now. Start here. For model names, per-model limits or which bots use an account, use hub_account_allowances.',
     inputSchema: {
       type: 'object',
       properties: {
-        refresh: { type: 'boolean', description: 'Force a live refresh from provider quota endpoints (default true)' }
+        refresh: { type: 'boolean', description: 'Ask the providers for fresh numbers (default true, takes up to 25 s); false = numbers up to a minute old' }
       },
       additionalProperties: false
     }
@@ -90,18 +91,18 @@ const TOOLS = [
   },
   {
     name: 'hub_account_allowances',
-    description: 'Inspect live remaining allowance percentages, 5-hour and weekly reset timestamps, per-model pools, assigned bots, and smart account-selection advice across ALL connected Codex and Google/Antigravity accounts. Use this to decide which account/model to use based on remaining allowance and reset timing.',
+    description: 'Full details of every connected account: percent left and reset times, separate per-model limits, the exact model ids it offers, the bots on it, and whether Moji turned it off. Use it before hub_switch_bot_account. For a quick "how much is left", hub_quota_status is shorter.',
     inputSchema: {
       type: 'object',
       properties: {
-        refresh: { type: 'boolean', description: 'Force live refresh (default true)' }
+        refresh: { type: 'boolean', description: 'Ask the providers for fresh numbers (default true, takes up to 25 s); false = numbers up to a minute old' }
       },
       additionalProperties: false
     }
   },
   {
     name: 'hub_switch_bot_account',
-    description: 'Switch any OpenMausBot agent to a different connected AI account/instance and model (e.g., moving a bot from a low-quota Codex account to a fresh Antigravity/Gemini account based on hub_account_allowances).',
+    description: 'Move a bot in this Hub to another account and model, and keep it there. Only when Moji asks, or when a bot keeps failing because its account ran out: the Hub already moves bots by itself when quota is low and moves them back later. Codex is reserved for GlenNeely. Take the account and model id from hub_account_allowances.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -116,12 +117,12 @@ const TOOLS = [
   },
   {
     name: 'hub_route_task',
-    description: 'Automatically pick the best account and model for a task using live account allowances (5h/weekly headroom, reset times) and online OpenRouter $/1M token pricing as a cost weight. Set apply=true to immediately switch the bot to the chosen account and model.',
+    description: 'Suggest which account and model suits a piece of work, from how hard it is, what quota is left and price. The Hub already does this for every message Moji sends, so use it only when asked which model to use or when setting up a bot. It only suggests; apply=true also moves the bot, so set that only if asked.',
     inputSchema: {
       type: 'object',
       properties: {
-        text: { type: 'string', description: 'Task description or prompt to classify (light / standard / heavy)' },
-        botName: { type: 'string', description: 'Target bot name (e.g. "khadang", "Grader", "GlenNeely")' },
+        text: { type: 'string', description: 'The work to be done, in a sentence or two' },
+        botName: { type: 'string', description: 'The bot that will do it (e.g. "khadang", "Grader"). Needed for apply=true.' },
         tier: { type: 'string', enum: ['light', 'standard', 'heavy'], description: 'Optional override for task complexity tier' },
         apply: { type: 'boolean', description: 'If true, immediately switch botName to the recommended account and model (default false)' }
       },
@@ -142,7 +143,7 @@ const TOOLS = [
   },
   {
     name: 'hub_outlook_emails',
-    description: 'Access the user\'s work/university Outlook (Classic Outlook on Windows) without Microsoft cloud OAuth: list or search Inbox, Sent Items, or Drafts with reply-status verification, read full email bodies, run audit_open_loops across read & unread emails to catch academic peer reviews and open student/colleague loops, create drafts, or send emails.',
+    description: 'Moji\'s work/university email, through the Outlook app on this PC. list or search returns short previews with an entryId and whether it was answered; read needs that entryId and returns the text; audit_open_loops finds unanswered people, peer reviews and sent emails still waiting for a reply. draft saves a new email in Drafts for Moji to check. send goes out at once and cannot be undone: use it only when Moji said to send this email, otherwise draft. Both write a new email, not a reply in the same thread.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -151,7 +152,7 @@ const TOOLS = [
         query: { type: 'string', description: 'Search text for subject, sender, or body (for action=search)' },
         days: { type: 'number', description: 'Lookback window in days (1-90; default 30 for audit_open_loops; optional date restriction for list/search)' },
         unrepliedOnly: { type: 'boolean', description: 'For inbox list/search: return only emails with no reply sent yet' },
-        entryId: { type: 'string', description: 'Email EntryID returned by list/search (for action=read)' },
+        entryId: { type: 'string', description: 'The entryId from list, search or audit_open_loops (needed for action=read)' },
         to: { type: 'string', description: 'Recipient email address(es), semicolon-separated (for draft/send)' },
         from: { type: 'string', description: 'Optional sender email address (e.g. msafdari@uoguelph.ca) to explicitly pick the Outlook sending account' },
         subject: { type: 'string', description: 'Email subject (for draft/send)' },
@@ -162,15 +163,15 @@ const TOOLS = [
   },
   {
     name: 'hub_outlook_calendar',
-    description: 'Read or create events in the user\'s work/university Classic Outlook calendar on Windows.',
+    description: 'Moji\'s work/university calendar, through the Outlook app on this PC: list the coming days, or create an event. For personal calendars and reminders use hub_calendar_and_reminders.',
     inputSchema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['list', 'create'], description: 'Action to perform (default list)' },
         days: { type: 'number', description: 'Number of days ahead to list (default 7)' },
         subject: { type: 'string', description: 'Event title (for action=create)' },
-        start: { type: 'string', description: 'Start date/time ISO or local string (for action=create)' },
-        end: { type: 'string', description: 'End date/time ISO or local string (for action=create)' },
+        start: { type: 'string', description: 'Start in this PC\'s local time, e.g. "2027-01-15 14:00" (for action=create)' },
+        end: { type: 'string', description: 'End, same form (for action=create; default one hour after start)' },
         location: { type: 'string', description: 'Optional event location' },
         body: { type: 'string', description: 'Optional event description' }
       }
@@ -178,33 +179,117 @@ const TOOLS = [
   }
 ];
 
+// Read by the model together with the tool list.
+const INSTRUCTIONS = 'Tools of AI Studio Hub, which runs on Moji\'s Windows PC. hub_attention: what needs Moji and what is stuck in this Hub. ' +
+  'hub_quota_status: how much AI quota is left. hub_outlook_*: work/university email and calendar. ' +
+  'hub_stalled_tasks, hub_search_conversations, hub_read_conversation: chats in the other AI apps (Antigravity, Codex, VS Code), not chats in this Hub. ' +
+  'When a tool returns an error, it says what to do next; do that instead of calling it again unchanged.';
+
 function send(msg) {
   process.stdout.write(JSON.stringify(msg) + '\n');
 }
 
+const reply = (data) => ({ content: [{ type: 'text', text: typeof data === 'string' ? data : JSON.stringify(data) }] });
+const fail = (text) => ({ ...reply(text), isError: true });
+const HUB_DOWN = 'Wait a minute and try once more. If it fails again, tell Moji the Hub is not answering and stop.';
+
+function clip(text, max) {
+  const s = String(text || '');
+  return s.length <= max ? s : `${s.slice(0, Math.ceil(max * 0.7))}\n[… ${s.length - max} characters left out …]\n${s.slice(-Math.floor(max * 0.3))}`;
+}
+
+const chatLine = ({ id, origin, title, projectName, projectPath, hoursIdle, updatedAt, severity, reason, snippet }) =>
+  ({ id, app: origin, title, project: projectPath || projectName, ...(hoursIdle === undefined ? { updatedAt } : { hoursIdle }), severity, reason, snippet });
+
+async function readAllowances(refresh) {
+  try {
+    const res = await fetch(`${HUB_BASE_URL}/api/hub/allowances?refresh=${refresh ? '1' : '0'}`, { signal: AbortSignal.timeout(26000) });
+    const data = res.ok ? await res.json() : null;
+    if (data?.accounts?.length || data?.disconnected?.length) return data;
+  } catch {}
+  let authHeaders = {};
+  try {
+    const token = fs.readFileSync(path.join(OMB_DATA_DIR, 'master-token.txt'), 'utf8').trim();
+    if (token) authHeaders = { Authorization: `Bearer ${token}` };
+  } catch {}
+  return getUnifiedAccountAllowances({ refresh, authHeaders });
+}
+
+const left = (name, w) => w && Number.isFinite(w.remainingPercent)
+  ? `${name} ${Math.round(w.remainingPercent)}% left${w.resetsInHuman ? ` (resets in ${w.resetsInHuman}, ${w.resetsAtEastern})` : ''}` : null;
+
+function accountSummary(a) {
+  return {
+    account: a.displayName, instanceId: a.instanceId, email: a.email || undefined, plan: a.plan || undefined,
+    usable: a.hubAllowed !== false && a.authenticated !== false,
+    note: a.hubAllowed === false ? 'turned off by Moji in Hub Allowances' : a.authenticated === false ? 'needs Moji to sign in again' : a.statusLabel,
+    left: [left('5-hour', a.fiveHour), left('week', a.weekly)].filter(Boolean).join('; ') || 'unknown'
+  };
+}
+
+async function quotaTool(refresh, details) {
+  const data = await readAllowances(refresh);
+  const accounts = [...(data.accounts || []), ...(data.disconnected || [])];
+  if (!accounts.length) return fail('No account numbers are available right now. Try once more in a minute; if there are still none, say so and carry on without them.');
+  return reply({
+    fetchedAt: data.fetchedAt,
+    ...(data.stale && { warning: 'Old numbers: the providers did not answer. Do not make account changes based on these.' }),
+    advice: data.routingAdvice?.summary || undefined,
+    accounts: details
+      ? accounts.map((a) => ({
+        ...accountSummary(a),
+        separateLimits: (a.models || []).map((m) => `${m.name}: ${(m.windows || []).map((w) => left(w.label, w)).filter(Boolean).join('; ')}`),
+        models: (a.availableModels || []).map((m) => m.id),
+        bots: (a.assignedBots || []).map((b) => `${b.name} (${b.model})`)
+      }))
+      : accounts.map((a) => { const s = accountSummary(a); return `${s.account}: ${s.left}${s.usable ? '' : ` - ${s.note}`}`; }),
+    ...(details && data.unmetered?.length && { noQuotaInfo: data.unmetered.map((u) => u.displayName || u.instanceId) })
+  });
+}
+
+const NO_SUCH_CHAT = (id) => `No chat with id "${id || ''}". Ids look like agy-…, codex-… or vscode-…: get one from hub_search_conversations or hub_stalled_tasks.`;
+
 async function handleToolCall(name, args = {}) {
   if (name === 'hub_stalled_tasks') {
     const radar = buildStalledRadar();
-    return { content: [{ type: 'text', text: JSON.stringify(radar, null, 2) }] };
+    if (!radar.totalScanned) return reply('No Antigravity, Codex or VS Code chats were found on this PC, so nothing is unfinished there.');
+    return reply({
+      chatsChecked: radar.totalScanned,
+      unfinished: radar.stalledTasks.map(chatLine),
+      alsoActiveInLastTwoDays: radar.activeToday.filter((t) => !radar.stalledTasks.some((s) => s.id === t.id)).map((t) => `${t.title} (${t.id})`)
+    });
   }
   if (name === 'hub_search_conversations') {
-    const matches = searchNativeConversations(args.query || '', Math.min(20, Number(args.limit || 8)));
-    return { content: [{ type: 'text', text: JSON.stringify({ query: args.query, matches }, null, 2) }] };
+    const query = String(args.query || '').trim();
+    if (!query) return fail('query is empty. Pass one to four keywords from the topic.');
+    const matches = searchNativeConversations(query, Math.max(1, Math.min(20, Number(args.limit) || 8)));
+    if (!matches.length) return reply(`No Antigravity, Codex or VS Code chat mentions "${query}". Try fewer or different words once. If it was a chat with a bot in this Hub, use session_search.`);
+    return reply({ query, matches: matches.map(chatLine) });
   }
   if (name === 'hub_read_conversation') {
-    const conv = readNativeTranscript(args.threadId || '', Math.min(40, Number(args.maxMessages || 20)));
-    if (!conv) return { content: [{ type: 'text', text: `Conversation not found: ${args.threadId}` }], isError: true };
-    return { content: [{ type: 'text', text: JSON.stringify(conv, null, 2) }] };
+    const conv = readNativeTranscript(args.threadId || '', Math.max(1, Math.min(40, Number(args.maxMessages) || 20)));
+    if (!conv) return fail(NO_SUCH_CHAT(args.threadId));
+    // Newest first gets the room: agent chats hold very long messages, and one could fill the whole context.
+    let room = 36000;
+    const few = conv.messages.length <= 3;
+    const messages = [];
+    for (const m of [...conv.messages].reverse()) {
+      if (room < 200) break;
+      const content = clip(m.content, Math.min(room, few ? 30000 : messages.length < 2 ? 12000 : 3000));
+      room -= content.length;
+      messages.unshift({ role: m.role, at: m.timestamp || undefined, content });
+    }
+    return reply({ ...chatLine(conv), messages, ...(messages.length < conv.messages.length && { olderMessagesLeftOut: conv.messages.length - messages.length }) });
   }
   if (name === 'hub_send_prompt') {
     const threadId = String(args.threadId || '').trim();
     const prompt = String(args.prompt || '').trim();
     if (!threadId || !prompt) {
-      return { content: [{ type: 'text', text: 'threadId and prompt are required.' }], isError: true };
+      return fail('Both threadId and prompt are needed. Get the id from hub_search_conversations or hub_stalled_tasks.');
     }
     const conv = readNativeTranscript(threadId, 16);
     if (!conv) {
-      return { content: [{ type: 'text', text: `Conversation not found: ${threadId}` }], isError: true };
+      return fail(NO_SUCH_CHAT(threadId));
     }
     const cwd = conv.projectPath && fs.existsSync(conv.projectPath) ? conv.projectPath : process.cwd();
     const isAgy = conv.origin === 'antigravity';
@@ -221,16 +306,21 @@ async function handleToolCall(name, args = {}) {
         (err, stdout, stderr) => {
           const out = (stdout || '').trim();
           const errText = (stderr || err?.message || '').trim();
+          // Never start over after a time-out: the first run may already have changed files.
+          if (err?.killed && err.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return reject(Object.assign(new Error('timed out'), { timedOut: true, partial: out }));
           if (err && !out) return reject(new Error(errText || 'CLI execution failed'));
           resolve(out || errText);
         }
       );
     });
 
+    const finished = (mode, output) => reply({ ok: true, mode, app: conv.origin, threadId: conv.id, title: conv.title, reply: clip(output, 16000) });
+    const timedOut = (e) => fail(`"${conv.title}" was still working after 5 minutes and was stopped, so the work may be half done. ` +
+      `Read it with hub_read_conversation (${conv.id}) before sending anything else, and tell Moji where it stands.${e.partial ? `\nLast output:\n${clip(e.partial, 2000)}` : ''}`);
     try {
-      const output = await runCli(bin, cliArgs);
-      return { content: [{ type: 'text', text: JSON.stringify({ ok: true, mode: 'direct-resume', origin: conv.origin, threadId: conv.id, title: conv.title, reply: output }, null, 2) }] };
+      return finished('direct-resume', await runCli(bin, cliArgs));
     } catch (firstErr) {
+      if (firstErr.timedOut) return timedOut(firstErr);
       // Antigravity IDE conversations (.db) cannot always be attached directly via `agy --conversation`.
       // Fall back to continuing with the conversation's recent transcript in the exact project workspace.
       const historyText = (conv.messages || [])
@@ -242,18 +332,18 @@ async function handleToolCall(name, args = {}) {
         historyText ? `\nRecent conversation context:\n${historyText}` : '',
         `\nNew user instruction to execute now:\n${prompt}`
       ].filter(Boolean).join('\n');
-
+      const codexArgs = ['exec', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox', continuationPrompt];
       try {
-        const fallbackArgs = isAgy
-          ? ['--print', continuationPrompt, '--dangerously-skip-permissions']
-          : ['exec', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox', continuationPrompt];
-        const output = await runCli(bin, fallbackArgs);
-        return { content: [{ type: 'text', text: JSON.stringify({ ok: true, mode: 'context-continuation', origin: conv.origin, threadId: conv.id, title: conv.title, reply: output }, null, 2) }] };
+        return finished('context-continuation', await runCli(bin, isAgy ? ['--print', continuationPrompt, '--dangerously-skip-permissions'] : codexArgs));
       } catch (secondErr) {
+        if (secondErr.timedOut) return timedOut(secondErr);
         // Final fallback to Codex CLI if agy CLI is unavailable or errored
-        const codexBin = getBestCodexBin();
-        const output = await runCli(codexBin, ['exec', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox', continuationPrompt]);
-        return { content: [{ type: 'text', text: JSON.stringify({ ok: true, mode: 'codex-continuation', origin: conv.origin, threadId: conv.id, title: conv.title, reply: output }, null, 2) }] };
+        try {
+          return finished('codex-continuation', await runCli(getBestCodexBin(), codexArgs));
+        } catch (thirdErr) {
+          if (thirdErr.timedOut) return timedOut(thirdErr);
+          return fail(`"${conv.title}" could not be continued: ${clip(thirdErr.message, 600)}\nDo not retry. Do the work yourself in ${cwd} if you can, or tell Moji to open the chat in ${conv.origin}.`);
+        }
       }
     }
   }
@@ -283,59 +373,41 @@ async function handleToolCall(name, args = {}) {
     }
   }
   if (name === 'hub_quota_status' || name === 'hub_account_allowances') {
-    const refresh = args.refresh !== false;
-    try {
-      const res = await fetch(`http://127.0.0.1:4747/api/hub/allowances?refresh=${refresh ? '1' : '0'}`, {
-        signal: AbortSignal.timeout(26000)
-      });
-      if (res.ok) {
-        const data = await res.json().catch(() => null);
-        if (data && ((Array.isArray(data.accounts) && data.accounts.length > 0) || (data.disconnected || []).length > 0)) {
-          return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
-        }
-      }
-    } catch {}
-    let authHeaders = {};
-    try {
-      const tokenPath = path.join(OMB_DATA_DIR, 'master-token.txt');
-      if (fs.existsSync(tokenPath)) {
-        const token = fs.readFileSync(tokenPath, 'utf8').trim();
-        if (token) authHeaders = { Authorization: `Bearer ${token}` };
-      }
-    } catch {}
-    const fallback = await getUnifiedAccountAllowances({ refresh, authHeaders });
-    return { content: [{ type: 'text', text: JSON.stringify(fallback, null, 2) }] };
+    return quotaTool(args.refresh !== false, name === 'hub_account_allowances');
   }
   if (name === 'hub_switch_bot_account') {
-    try {
-      const res = await fetch('http://127.0.0.1:4747/api/hub/switch-bot-account', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          botName: args.botName,
-          account: args.account,
-          model: args.model,
-          effort: args.effort,
-          variant: args.variant
-        }),
-        signal: AbortSignal.timeout(60000)
-      });
-      const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
-      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }], isError: !res.ok };
-    } catch (e) {
-      return { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: e.message }) }], isError: true };
+    const { accounts = [], disconnected = [] } = await readAllowances(false).catch(() => ({}));
+    const wanted = String(args.account || '').trim().toLowerCase();
+    const target = accounts.find((a) => [a.instanceId, a.displayName, a.email].some((v) => String(v || '').toLowerCase() === wanted));
+    const names = accounts.filter((a) => a.hubAllowed !== false).map((a) => a.displayName).join(', ');
+    if (!target && disconnected.some((a) => [a.instanceId, a.displayName, a.email].some((v) => String(v || '').toLowerCase() === wanted))) {
+      return fail(`${args.account} needs Moji to sign in again, so nothing was changed. Accounts that work now: ${names}.`);
     }
+    const models = (target?.availableModels || []).map((m) => m.id);
+    if (args.model && models.length && !models.includes(args.model)) {
+      return fail(`${target.displayName} has no model "${args.model}", so nothing was changed. Use one of: ${models.join(', ')}.`);
+    }
+    const res = await fetch(`${HUB_BASE_URL}/api/hub/switch-bot-account`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ botName: args.botName, account: args.account, model: args.model, effort: args.effort, variant: args.variant }),
+      signal: AbortSignal.timeout(60000)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) return reply({ ok: true, bot: data.bot?.name, account: data.account?.displayName, model: data.modelSelection?.model, note: 'Takes effect from the bot\'s next message.' });
+    const bots = accounts.flatMap((a) => (a.assignedBots || []).map((b) => b.name)).join(', ');
+    return fail(`Nothing was changed: ${data.error || `HTTP ${res.status}`}${res.status === 404 && names ? `. Accounts: ${names}. Bots: ${bots}.` : ''}`);
   }
   if (name === 'hub_route_task') {
-    try {
-      const result = await routeTask({ text: args.text, botName: args.botName, tier: args.tier });
-      if (args.apply && result.ok && result.recommendation && args.botName) {
-        result.applied = await applyRoute(args.botName, result.recommendation);
-      }
-      return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }], isError: !result.ok };
-    } catch (e) {
-      return { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: e.message }) }], isError: true };
-    }
+    const result = await routeTask({ text: args.text, botName: args.botName, tier: args.tier });
+    const short = (c) => ({ account: c.account, model: c.model, percentLeft: c.headroomPercent });
+    if (!result.ok) return fail(`No account can take this ${result.classification.tier} work right now. Use hub_quota_status to see what resets first, and tell Moji.`);
+    const rec = result.recommendation;
+    const out = { difficulty: result.classification.tier, why: result.classification.reasons.join(', '), use: short(rec), otherwise: result.alternatives.map(short), applied: false };
+    if (!args.apply) return reply(out);
+    if (!args.botName) return fail('apply=true needs botName. Nothing was changed.');
+    const applied = await applyRoute(args.botName, rec);
+    return applied?.ok ? reply({ ...out, applied: true }) : fail(`Nothing was changed: ${applied?.error || 'the switch was refused'}.`);
   }
   if (name === 'hub_calendar_and_reminders') {
     if (args.action === 'add_reminder' && args.title) {
@@ -360,6 +432,9 @@ async function handleToolCall(name, args = {}) {
   }
   if (name === 'hub_outlook_emails' || name === 'hub_outlook_calendar') {
     const action = String(args.action || 'list');
+    const missing = ({ read: ['entryId'], search: ['query'], draft: ['to', 'subject', 'body'], send: ['to', 'subject', 'body'], create: ['subject', 'start'] }[action] || [])
+      .filter((k) => !String(args[k] || '').trim());
+    if (missing.length) return fail(`action "${action}" also needs ${missing.join(', ')}. Nothing was done.${missing[0] === 'entryId' ? ' Use action "list" or "search" to get the entryId.' : ''}`);
     const payloadB64 = Buffer.from(JSON.stringify(args), 'utf8').toString('base64');
     const psHeader = `
 $ErrorActionPreference = 'Stop'
@@ -808,12 +883,17 @@ if ($act -eq 'create') {
         });
         child.stdin.end(encodedUtf8);
       });
-      return { content: [{ type: 'text', text: out || '{}' }] };
+      if (action !== 'read') return reply(out || '{}');
+      let mail;
+      try { mail = JSON.parse(out); } catch { return reply(clip(out, 24000)); }
+      return reply({ ...mail, body: clip(mail.body, 20000) });
     } catch (err) {
-      return { content: [{ type: 'text', text: `Classic Outlook error (make sure Outlook Classic is open): ${err.message}` }], isError: true };
+      return fail(`Outlook did not answer: ${clip(err.message, 500)}\n` + (action === 'send'
+        ? 'Do not send again yet: check action "list" with folder "sent" first, because the email may have gone out.'
+        : 'Try once more. If it fails again, tell Moji: "Please open the classic Outlook app on the PC", and carry on with anything that does not need it.'));
     }
   }
-  return { content: [{ type: 'text', text: `Unknown tool: ${name}` }], isError: true };
+  return fail(`There is no tool "${name}". Tools: ${TOOLS.map((t) => t.name).join(', ')}.`);
 }
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -832,13 +912,15 @@ rl.on('line', async (line) => {
         result: {
           protocolVersion: params?.protocolVersion || '2024-11-05',
           capabilities: { tools: {} },
-          serverInfo: { name: 'ai-studio-hub', version: '1.0.0' }
+          serverInfo: { name: 'ai-studio-hub', version: '1.0.0' },
+          instructions: INSTRUCTIONS
         }
       });
     } else if (method === 'tools/list') {
       send({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
     } else if (method === 'tools/call') {
-      const result = await handleToolCall(params?.name, params?.arguments);
+      const result = await handleToolCall(params?.name, params?.arguments).catch((err) =>
+        fail(`${params?.name} did not work: ${err?.message || err}. ${HUB_DOWN}`));
       send({ jsonrpc: '2.0', id, result });
     } else if (method === 'ping') {
       send({ jsonrpc: '2.0', id, result: {} });
