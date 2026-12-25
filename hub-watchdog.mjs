@@ -15,6 +15,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { DATA_DIR, HUB_ACCOUNT_POLICY_FILE, OMB_DATA_DIR, HUB_PORT, OMB_PORT } from './hub-core.mjs';
 import { loadPolicy, geminiBlocked, isGeminiSel } from './hub-router.mjs';
+import { openBrowserRequests } from './browser-help.mjs';
 
 const STATE_FILE = path.join(DATA_DIR, 'watchdog-state.json');
 const CONFIG_FILE = path.join(DATA_DIR, 'watchdog-config.json');
@@ -329,6 +330,20 @@ function collectRoutineFailures(state) {
   } catch {}
 }
 
+// A browser step expires after 30 minutes, so it can't wait for the 30-minute rule below. One that
+// has run out stays listed too: the work behind it is still sitting there.
+function collectBrowserRequests(state, bots) {
+  for (const r of openBrowserRequests(path.join(OMB_DATA_DIR, 'messages.db'))) {
+    const bot = bots.find((b) => b.threadId === r.threadId || (b.tasks || []).some((t) => t.threadId === r.threadId));
+    if (!bot) continue;
+    upsertItem(state, `browser:${r.id}:${r.status}`, {
+      kind: 'needs-you', severity: 'urgent', botId: bot.id, threadId: r.threadId,
+      title: r.status === 'waiting' ? `${bot.name} needs you in the browser` : `${bot.name} stopped waiting for you in the browser`,
+      detail: `${r.text} Open /lite?help=${r.id}`
+    });
+  }
+}
+
 async function collectNeedsYou(state, botNames) {
   try {
     const data = await getJson(`http://127.0.0.1:${ctx.ombPort}/api/needs-you`, 15000);
@@ -380,6 +395,7 @@ export async function runWatchdogOnce() {
     collectFromRuntime(state, cfg, botNames);
     collectIncidents(state);
     collectRoutineFailures(state);
+    collectBrowserRequests(state, bots);
     await collectNeedsYou(state, botNames);
     collectLowAccounts(state, allowances);
 

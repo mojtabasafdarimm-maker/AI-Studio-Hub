@@ -721,6 +721,15 @@
       text-decoration: none; box-shadow: 0 4px 14px rgba(0,0,0,.25);
     }
     body:has([data-browser-surface]) #ash-lite-link { display: block; }
+    #ash-help {
+      position: fixed; z-index: 2147483000; left: 8px; right: 8px; top: calc(8px + env(safe-area-inset-top)); margin: 0 auto; max-width: 560px;
+      display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 14px; border-radius: 12px;
+      background: #1d4ed8; color: #fff; font: 500 14px/1.35 system-ui, sans-serif; box-shadow: 0 6px 24px rgba(0,0,0,.3);
+    }
+    #ash-help[hidden] { display: none; }
+    #ash-help span { flex: 1; min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    #ash-help a { flex: none; display: grid; place-items: center; min-height: 40px; padding: 0 16px; border-radius: 9px; background: #fff; color: #1d4ed8; font-weight: 700; text-decoration: none; }
+    #ash-help button { flex: none; width: 36px; height: 40px; border: 0; background: none; color: inherit; font-size: 15px; }
     #ash-screen-link {
       display: none; position: fixed; z-index: 2147483000; right: 12px;
       bottom: calc(136px + env(safe-area-inset-bottom)); padding: 10px 14px; border-radius: 999px;
@@ -775,6 +784,41 @@
   screenLink.textContent = '🖱 Screen';
   screenLink.title = 'Live PC screen with a mouse pointer: drag to move it, tap to click';
   document.body.appendChild(screenLink);
+
+  // A bot in any chat is waiting for a step in the browser (see browser-help.mjs).
+  const helpBar = document.createElement('div');
+  helpBar.id = 'ash-help';
+  helpBar.setAttribute('role', 'status');
+  helpBar.hidden = true;
+  const helpText = document.createElement('span');
+  const helpOpen = document.createElement('a');
+  const helpHide = document.createElement('button');
+  helpHide.type = 'button';
+  helpHide.textContent = '✕';
+  helpHide.setAttribute('aria-label', 'Hide');
+  helpBar.append(helpText, helpOpen, helpHide);
+  document.body.appendChild(helpBar);
+  const helpHidden = new Set();
+  let helpShown = '';
+  helpHide.onclick = () => { helpHidden.add(helpShown); helpBar.hidden = true; };
+  async function refreshHelp() {
+    if (document.hidden) return;
+    try {
+      const res = await fetch('/api/hub/browser-help', { cache: 'no-store' });
+      if (!res.ok) return;
+      const open = ((await res.json()).requests || []).filter((r) => !helpHidden.has(r.id + r.status));
+      const r = open.find((x) => x.status === 'waiting') || open[0];
+      helpBar.hidden = !r;
+      if (!r) return;
+      helpShown = r.id + r.status;
+      helpText.textContent = (r.status === 'waiting' ? `${r.bot} needs you: ` : `${r.bot} stopped waiting: `) + r.text;
+      helpOpen.textContent = 'Open';
+      helpOpen.href = '/lite?help=' + encodeURIComponent(r.id);
+    } catch {}
+  }
+  setInterval(refreshHelp, 15000);
+  document.addEventListener('visibilitychange', refreshHelp);
+  refreshHelp();
 
   const pill = document.createElement('div');
   pill.id = 'ash-pill';

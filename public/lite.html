@@ -42,6 +42,16 @@ a.ib { text-decoration: none; color: inherit; }
 .banner { margin: 8px 12px 0; padding: 10px 12px; border-radius: 10px; background: var(--warn-bg); color: var(--warn); font-size: 14px; display: none; }
 .banner.show { display: block; }
 
+/* A bot is waiting for you / you have control */
+.help { margin: 8px 12px 0; padding: 12px; border-radius: 12px; background: var(--card); border: 2px solid var(--accent); max-width: 696px; }
+.help[hidden] { display: none; }
+.help b { display: block; }
+.help .what { margin: 2px 0 0; overflow-wrap: anywhere; }
+.help .when { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+.help .btns { margin: 10px 0 0; }
+.help .btn { min-height: 44px; }
+.help.quiet { border-width: 1px; border-color: var(--line); }
+
 /* Page content */
 main { padding: 6px 12px 12px; max-width: 720px; margin: 0 auto; }
 .h { font-weight: 700; margin: 16px 0 6px; line-height: 1.25; }
@@ -124,6 +134,7 @@ details.links .a { padding: 9px 12px; border-top: 1px solid var(--line); }
   <div class="progress"></div>
 </div>
 <div class="title" id="title">Connecting to your PC browser…</div>
+<div class="help" id="help" role="status" hidden></div>
 <div class="banner" id="banner"></div>
 <main id="page"><div class="empty">Loading…</div></main>
 
@@ -142,6 +153,7 @@ details.links .a { padding: 9px 12px; border-top: 1px solid var(--line); }
   <div class="sbar">
     <button class="ib" id="sClose" aria-label="Close screen view" title="Back to Lite view">✕</button>
     <div class="grow" id="sTitle">PC screen</div>
+    <button class="btn primary" id="sDone" hidden></button>
     <button class="ib" id="sZoom" aria-label="Zoom" title="Zoom (follows the pointer)">1×</button>
     <button class="ib on" id="sMode" aria-label="Pointer mode" title="Trackpad: drag moves the pointer. Direct: tap where you want to click">🖱</button>
     <button class="ib" id="sKbd" aria-label="Keyboard" title="Type on the PC">⌨</button>
@@ -384,6 +396,105 @@ details.links .a { padding: 9px 12px; border-top: 1px solid var(--line); }
     } finally { if (!quiet) setBusy(false); }
   }
 
+  // ---------- a bot needs you / taking control ----------
+  const help = { data: null, control: null, busy: false, key: '' };   // control: { threadId, bot } while you hold the browser
+  const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const current = () => {
+    const list = help.data?.requests || [];
+    return list.find((r) => r.id === help.id) || list.find((r) => r.status === 'waiting') || list[0] || null;
+  };
+
+  async function helpStep(step, body, done) {
+    if (help.busy) return;
+    help.busy = true; drawHelp();
+    try { await done(await api('/api/hub/browser-help/' + step, body)); }
+    catch (e) { toast('⚠ ' + e.message); }
+    finally { help.busy = false; await pollHelp(); }
+  }
+  async function goTo(r) {
+    if (!r.tabId) return;
+    tabId = r.tabId; store.set('liteTab', tabId); lastUrl = '';
+    await load();
+  }
+  const showRequest = (req) => { help.id = req.id; return helpStep('open', { id: req.id }, async (r) => {
+    if (r.held) help.control = { threadId: req.threadId, bot: req.bot };
+    if (r.note) toast('⚠ ' + r.note);
+    await goTo(r);
+  }); };
+  async function finishRequest(req, skip) {
+    if (!skip && dirty.size) { toast('You typed something that isn’t sent yet. Send or discard it first.'); return; }
+    await helpStep(skip ? 'skip' : 'done', { id: req.id }, async (r) => {
+      help.control = null; help.id = '';
+      toast(skip ? 'Skipped.' : r.resumed ? req.bot + ' is carrying on.' : 'Done.');
+      if (!skip && scr.open) $('sClose').click();
+    });
+  }
+  const takeOver = (w) => helpStep('take', { threadId: w.threadId }, async (r) => {
+    help.control = { threadId: w.threadId, bot: w.bot };
+    await goTo(r);
+  });
+  const handBack = () => helpStep('hand-back', { threadId: help.control.threadId }, async (r) => {
+    const name = help.control.bot;
+    help.control = null;
+    toast(r.resumed ? name + ' is carrying on.' : 'Handed back to ' + name + '.');
+    if (scr.open) $('sClose').click();
+  });
+
+  function drawHelp() {
+    const box = $('help'), req = current(), w = help.data?.working || [];
+    const btn = (text, onclick, primary) => h('button', { class: 'btn' + (primary ? ' primary' : ''), type: 'button', disabled: help.busy, text, onclick });
+    let parts = null, quiet = false, action = null;
+    if (req) {
+      const late = req.status === 'expired';
+      const mine = help.control?.threadId === req.threadId;
+      action = { text: late ? 'Done' : 'I’m done', run: () => finishRequest(req, false) };
+      parts = [
+        h('b', { text: late ? req.bot + ' stopped waiting for you' : req.bot + ' needs you' }),
+        h('p', { class: 'what', text: req.text }),
+        h('p', { class: 'when', text: late ? 'You can still do it. ' + req.bot + ' will pick the task up again.'
+          : !req.inLite ? req.bot + ' uses its own separate browser, so do this step in the chat.'
+          : (mine ? req.bot + ' is paused. ' : '') + (req.expiresAt ? 'Waiting until ' + clock(req.expiresAt) + '.' : '') }),
+        h('div', { class: 'btns' },
+          req.inLite ? btn(late ? 'Done, carry on' : 'I’m done, carry on', action.run, true) : h('a', { class: 'btn primary', href: '/', text: 'Open the Hub' }),
+          req.inLite && !mine ? btn('Show the page', () => showRequest(req)) : null,
+          btn(late ? 'Forget it' : 'Skip', () => finishRequest(req, true)))
+      ];
+      if (!req.inLite) action = null;
+    } else if (help.control) {
+      action = { text: 'Hand back', run: handBack };
+      parts = [
+        h('b', { text: 'You have control' }),
+        h('p', { class: 'when', text: help.control.bot + ' is paused until you hand back.' }),
+        h('div', { class: 'btns' }, btn('Hand back, carry on', handBack, true))
+      ];
+    } else if (w.length) {
+      quiet = true;
+      parts = w.slice(0, 3).map((x) => h('div', {},
+        h('b', { text: x.bot + ' is working' }),
+        x.task ? h('p', { class: 'when', text: x.task }) : null,
+        h('div', { class: 'btns' }, btn('Take control', () => takeOver(x)))));
+    }
+    // Redraw only on change, so a tap is never lost to a refresh.
+    const key = JSON.stringify([req, help.control, help.busy, req || help.control ? 0 : w]);
+    if (key === help.key) return;
+    help.key = key;
+    box.hidden = !parts;
+    box.classList.toggle('quiet', quiet);
+    box.replaceChildren(...(parts || []));
+    $('sDone').hidden = !action;
+    if (action) { $('sDone').textContent = action.text; $('sDone').disabled = help.busy; $('sDone').onclick = action.run; }
+  }
+
+  async function pollHelp() {
+    try {
+      help.data = await api('/api/hub/browser-help?working=1');
+      const held = help.data.held || [];
+      // Also right after a reload: the Hub remembers who holds the browser.
+      if (!help.busy) help.control = held.find((x) => x.threadId === help.control?.threadId) || held[0] || null;
+    } catch {}
+    drawHelp();
+  }
+
   // ---------- tabs ----------
   async function openTabs() {
     $('tabsSheet').classList.add('show');
@@ -587,10 +698,19 @@ details.links .a { padding: 9px 12px; border-top: 1px solid var(--line); }
     if (a && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return;
     load({ quiet: true });
   }, 3000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) load({ quiet: true }); });
+  setInterval(() => { if (!document.hidden && !help.busy) pollHelp(); }, 5000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { load({ quiet: true }); pollHelp(); } });
 
   const qs = new URLSearchParams(location.search);
-  if (qs.get('url')) act({ type: 'navigate', url: qs.get('url') }); else load();
+  (async () => {
+    if (qs.get('url')) { pollHelp(); return act({ type: 'navigate', url: qs.get('url') }); }
+    help.id = qs.get('help') || '';
+    await pollHelp();
+    // Go straight to the page a bot is stuck on. An old request only opens when its own link was tapped.
+    const req = current();
+    if (req && req.inLite && (req.status === 'waiting' || req.id === help.id)) await showRequest(req);
+    if (!snap) await load();
+  })();
   if (location.hash === '#screen') { history.replaceState(null, '', location.pathname + location.search); openShot(); }
 })();
 </script>

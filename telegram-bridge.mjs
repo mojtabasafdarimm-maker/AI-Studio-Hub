@@ -166,6 +166,39 @@ async function outgoing() {
   }
 }
 
+// A bot in any chat is waiting for a step in the browser: say so here at once, with a link that
+// opens that page, and once more shortly before the bot gives up. See browser-help.mjs.
+const HELP_REMIND_MS = 10 * 60e3;
+async function browserAlerts() {
+  // With two relays, only the main one sends these.
+  const main = path.join(process.env.LOCALAPPDATA, 'AIStudioHub', 'telegram', 'config.json');
+  if (cfg.browserAlerts === false || (NAME && fs.existsSync(main))) return;
+  for (;;) {
+    await sleep(10000);
+    try {
+      if (!cfg.ownerId) continue;
+      const res = await fetch('http://127.0.0.1:4747/api/hub/browser-help', { signal: AbortSignal.timeout(20000) });
+      if (!res.ok) continue;
+      const { requests = [], gatewayUrl } = await res.json();
+      for (const r of requests) {
+        if (r.status !== 'waiting') continue;
+        const last = r.expiresAt && r.expiresAt - Date.now() < HELP_REMIND_MS;
+        const key = `${r.id}${last ? ':last' : ''}`;
+        const told = cfg.helpSent || [];
+        if (told.includes(key)) continue;
+        const until = r.expiresAt ? new Date(r.expiresAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+        const where = r.inLite ? `${gatewayUrl}/lite?help=${encodeURIComponent(r.id)}` : gatewayUrl;
+        await say(`${last ? 'Still waiting: ' : ''}${r.bot} needs you: ${r.text}\n${until ? `It waits until ${until}.\n` : ''}${where}`);
+        // The last call also covers the first one, for a request found late.
+        cfg.helpSent = [...told, key, ...(last ? [r.id] : [])].slice(-200);
+        save();
+      }
+    } catch (e) {
+      log(e.message);
+    }
+  }
+}
+
 // Only one copy may poll Telegram.
 net.createServer()
   .once('error', () => process.exit(0))
@@ -173,4 +206,5 @@ net.createServer()
     log('telegram relay running');
     incoming();
     outgoing();
+    browserAlerts();
   });

@@ -37,6 +37,7 @@ import { isAllowed, isPublicPath, isRemoteRequest, issuePairCode, pairAttemptAll
 import { startWatchdog, getWatchdogStatus, getAttention, acknowledgeAttention, getDashboard, retryBotThread, runWatchdogOnce, setBotMode } from './hub-watchdog.mjs';
 import { disabledHubAccounts, hubAccountDisabledMessage, isHubAccountAllowed, setHubAccountAllowed } from './openmausbot/dist-server/hub-account-policy.mjs';
 import { createLiteBrowser } from './lite-browser.mjs';
+import { createBrowserHelp } from './browser-help.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -674,6 +675,9 @@ function startLocalSseTap() {
 // --- HUB-MOBILE-CDP-HELPERS-START ---
 const CDP_URL = process.env.CHROME_CDP_URL || 'http://127.0.0.1:9222';
 const liteBrowser = createLiteBrowser({ cdpUrl: CDP_URL });
+const browserHelp = createBrowserHelp({
+  ombPort: OMB_PORT, dataDir: OMB_DATA_DIR, getToken: getMasterToken, liteBrowser, sendToBot: retryBotThread
+});
 const MOBILE_SAFARI_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1';
 let mobileEmulSession = { active: false, width: 390, height: 780, targetId: null, timer: null, conn: null };
 let scrollCdpPool = { targetId: null, wsUrl: null, conn: null, idleTimer: null };
@@ -1084,7 +1088,7 @@ function sendJson(res, status, data) {
 const server = http.createServer(async (req, res) => {
   const urlObj = new URL(req.url, `http://127.0.0.1:${HUB_PORT}`);
   const pathname = urlObj.pathname;
-  if (pathname.startsWith('/api/') && pathname !== '/api/hub/events-poll' && pathname !== '/api/hub/browser-scroll') {
+  if (pathname.startsWith('/api/') && pathname !== '/api/hub/events-poll' && pathname !== '/api/hub/browser-help' && pathname !== '/api/hub/browser-scroll') {
     console.log(`[REQ] ${req.method} ${pathname}`);
   }
 
@@ -1277,6 +1281,31 @@ const server = http.createServer(async (req, res) => {
       return res.end(errText);
     }
 
+    // Bots waiting for the person in the browser. See browser-help.mjs.
+    if (pathname === '/api/hub/browser-help' || pathname.startsWith('/api/hub/browser-help/')) {
+      try {
+        if (pathname === '/api/hub/browser-help' && req.method === 'GET') {
+          return sendJson(res, 200, { ...(await browserHelp.list({ working: urlObj.searchParams.get('working') === '1' })), gatewayUrl: GATEWAY_URL });
+        }
+        if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'Method not allowed' });
+        // JSON only: another website open in this PC's browser can't send that here without asking first.
+        if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) return sendJson(res, 415, { ok: false, error: 'Send JSON' });
+        const raw = await readBody(req);
+        if (raw.length > 16384) return sendJson(res, 413, { ok: false, error: 'Payload too large' });
+        let body;
+        try { body = JSON.parse(raw.toString('utf8') || '{}'); } catch { return sendJson(res, 400, { ok: false, error: 'Invalid JSON body' }); }
+        const step = pathname.slice('/api/hub/browser-help/'.length);
+        if (step === 'open') return sendJson(res, 200, await browserHelp.open(String(body.id || '')));
+        if (step === 'done') return sendJson(res, 200, await browserHelp.finish(String(body.id || ''), { note: body.note }));
+        if (step === 'skip') return sendJson(res, 200, await browserHelp.finish(String(body.id || ''), { skip: true, note: body.note }));
+        if (step === 'take') return sendJson(res, 200, await browserHelp.takeOver(String(body.threadId || '')));
+        if (step === 'hand-back') return sendJson(res, 200, await browserHelp.handBack(String(body.threadId || '')));
+        return sendJson(res, 404, { ok: false, error: 'Unknown step' });
+      } catch (e) {
+        return sendJson(res, e.status || 502, { ok: false, error: e.message || 'Browser help error' });
+      }
+    }
+
     // --- HUB-LITE-BROWSER-START ---
     // Lite phone mode: page structure as JSON instead of a JPEG video stream. See lite-browser.mjs.
     if (pathname === '/lite' || pathname.startsWith('/api/hub/lite/')) {
@@ -1304,6 +1333,7 @@ const server = http.createServer(async (req, res) => {
         if (pathname === '/api/hub/lite/tabs' && req.method === 'GET') {
           return sendJson(res, 200, { ok: true, tabs: await liteBrowser.tabs() });
         }
+        if (pathname.startsWith('/api/hub/lite/')) browserHelp.touch(req.method === 'POST');
         if (pathname === '/api/hub/lite/snapshot' && req.method === 'GET') {
           const snap = await liteBrowser.snapshot({
             tabId: urlObj.searchParams.get('tab') || '',
