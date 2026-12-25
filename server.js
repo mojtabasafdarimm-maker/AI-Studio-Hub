@@ -38,6 +38,7 @@ import { startWatchdog, getWatchdogStatus, getAttention, acknowledgeAttention, g
 import { disabledHubAccounts, hubAccountDisabledMessage, isHubAccountAllowed, setHubAccountAllowed } from './openmausbot/dist-server/hub-account-policy.mjs';
 import { createLiteBrowser } from './lite-browser.mjs';
 import { createBrowserHelp } from './browser-help.mjs';
+import { getNow } from './hub-now.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1739,6 +1740,13 @@ const server = http.createServer(async (req, res) => {
       const body = raw ? JSON.parse(raw) : {};
       return sendJson(res, 200, acknowledgeAttention(body.all ? 'all' : Array.isArray(body.keys) ? body.keys : [body.key].filter(Boolean)));
     }
+    if (pathname === '/api/hub/now' && req.method === 'GET') {
+      try {
+        return sendJson(res, 200, await getNow({ ombPort: OMB_PORT, token: masterToken, dataDir: OMB_DATA_DIR, getAttention }));
+      } catch {
+        return sendJson(res, 502, { ok: false, error: 'The bots are not answering yet. The Hub may still be starting.' });
+      }
+    }
     if (pathname === '/api/hub/dashboard-data' && req.method === 'GET') {
       try {
         return sendJson(res, 200, await getDashboard());
@@ -1938,10 +1946,11 @@ const server = http.createServer(async (req, res) => {
     // 3. Hub State (Radar, Recent Native Chats, Quotas & Auto-Pilot, Multi-Account Allowances, Tunnel)
     if (pathname === '/api/hub/state' && req.method === 'GET') {
       const force = urlObj.searchParams.get('force') === '1';
+      const chatsOnly = urlObj.searchParams.get('only') === 'chats'; // skip the slow account checks
       const authHeaders = masterToken ? { Authorization: `Bearer ${masterToken}` } : {};
       const [autoPilot, allowances, radar, recentNative] = await Promise.all([
-        getAutoPilotRecommendation(),
-        getUnifiedAccountAllowances({ ombBaseUrl: `http://127.0.0.1:${OMB_PORT}`, refresh: force, authHeaders }).catch(() => null),
+        chatsOnly ? null : getAutoPilotRecommendation(),
+        chatsOnly ? null : getUnifiedAccountAllowances({ ombBaseUrl: `http://127.0.0.1:${OMB_PORT}`, refresh: force, authHeaders }).catch(() => null),
         Promise.resolve(buildStalledRadar()),
         Promise.resolve(listNativeConversations(20).map(({ rolloutPath: _rp, ...rest }) => rest))
       ]);
