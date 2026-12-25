@@ -254,7 +254,7 @@
     }
     #ash-pill {padding:4px 0;border-top:1px solid var(--color-hairline,currentColor)}
     #ash-shortcuts {justify-content:flex-end; position:relative; padding:0 4px}
-    .ash-pill-seg {border:0;background:transparent;color:inherit;font:inherit;font-size:12px;
+    .ash-pill-seg {border:0;background:transparent;color:inherit;text-decoration:none;font:inherit;font-size:12px;
       line-height:1.3;border-radius:6px;cursor:pointer;padding:6px 8px}
     .ash-pill-seg:hover,.ash-pill-seg:focus-visible {background:var(--color-inset,rgba(128,128,128,.12))}
     .ash-pill-seg:disabled {opacity:.6}
@@ -263,7 +263,7 @@
     ash-turn-model:empty, body:has(.ash-inline-model) ash-turn-model[data-busy="yes"] {display:none}
     .ash-inline-model {color:var(--color-ink-secondary);font-size:12px;line-height:1.4;
       flex:0 1 auto;min-width:0;overflow-wrap:anywhere}
-    @media(max-width:768px){.ash-pill-seg {min-height:34px}}
+    @media(max-width:768px){.ash-pill-seg {min-height:34px}a.ash-pill-seg {display:grid;place-items:center}}
     .ash-allowances { width:100%; border-collapse:collapse; font-size:13px; }
     .ash-allowances th, .ash-allowances td { padding:10px 6px; border-bottom:1px solid rgba(148,163,184,.22); }
     .ash-allowances th { text-align:left; }
@@ -730,13 +730,6 @@
     #ash-help span { flex: 1; min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
     #ash-help a { flex: none; display: grid; place-items: center; min-height: 40px; padding: 0 16px; border-radius: 9px; background: #fff; color: #1d4ed8; font-weight: 700; text-decoration: none; }
     #ash-help button { flex: none; width: 36px; height: 40px; border: 0; background: none; color: inherit; font-size: 15px; }
-    #ash-screen-link {
-      display: none; position: fixed; z-index: 2147483000; right: 12px;
-      bottom: calc(136px + env(safe-area-inset-bottom)); padding: 10px 14px; border-radius: 999px;
-      background: #0f766e; color: #fff; font: 600 14px/1 system-ui, -apple-system, sans-serif;
-      text-decoration: none; box-shadow: 0 4px 14px rgba(0,0,0,.25);
-    }
-    body:has([data-browser-surface]) #ash-screen-link { display: block; }
   `;
   document.head.appendChild(style);
 
@@ -774,16 +767,9 @@
   const liteLink = document.createElement('a');
   liteLink.id = 'ash-lite-link';
   liteLink.href = '/lite';
-  liteLink.textContent = '⚡ Lite mode';
-  liteLink.title = 'Faster phone view: page as text and native fields instead of video';
+  liteLink.textContent = 'Slow? Open Browser';
+  liteLink.title = 'The same Chrome on your PC, made for a phone';
   document.body.appendChild(liteLink);
-  // Same PC screen, with a trackpad-style mouse pointer that clicks reliably (see /lite#screen)
-  const screenLink = document.createElement('a');
-  screenLink.id = 'ash-screen-link';
-  screenLink.href = '/lite#screen';
-  screenLink.textContent = '🖱 Screen';
-  screenLink.title = 'Live PC screen with a mouse pointer: drag to move it, tap to click';
-  document.body.appendChild(screenLink);
 
   // A bot in any chat is waiting for a step in the browser (see browser-help.mjs).
   const helpBar = document.createElement('div');
@@ -824,10 +810,10 @@
   pill.id = 'ash-pill';
   pill.setAttribute('aria-label','Hub tools');
   pill.setAttribute('role','navigation');
-  pill.innerHTML = '<button type="button" class="ash-pill-seg" id="ash-btn-hub">Hub</button><button type="button" class="ash-pill-seg" id="ash-btn-allowances">Allowances</button><button type="button" class="ash-pill-seg" id="ash-btn-auto">Auto</button>';
+  pill.innerHTML = '<button type="button" class="ash-pill-seg" id="ash-btn-hub">Hub</button><a class="ash-pill-seg" href="/lite" title="Chrome on your PC">Browser</a><button type="button" class="ash-pill-seg" id="ash-btn-allowances">Allowances</button><button type="button" class="ash-pill-seg" id="ash-btn-auto">Auto</button>';
   const shortcuts = document.createElement('div');
   shortcuts.id = 'ash-shortcuts';
-  shortcuts.innerHTML = '<button type="button" class="ash-pill-seg" id="ash-btn-go" title="Send Go">Go</button><button type="button" class="ash-pill-seg" id="ash-btn-next" title="Ask for the next step">Next</button>';
+  shortcuts.innerHTML = '<a class="ash-pill-seg" href="/lite" title="Chrome on your PC">Browser</a><button type="button" class="ash-pill-seg" id="ash-btn-go" title="Send Go">Go</button><button type="button" class="ash-pill-seg" id="ash-btn-next" title="Ask for the next step">Next</button>';
   function mountControls(){
     const visible = selector => [...document.querySelectorAll(selector)].find(el=>el.getClientRects().length && el.offsetWidth);
     const footer = visible('[data-sidebar-footer]') || visible('[data-sidebar-phone-bar]') || visible('[data-sidebar-rail-footer]') || visible('aside[data-sidebar]');

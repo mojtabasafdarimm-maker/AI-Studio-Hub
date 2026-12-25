@@ -88,6 +88,7 @@ Modern Chrome blocks remote debugging on its default `User Data` folder, so crea
 3. Once the Hub is running, open **Settings → Browser** (or tell your AI assistant) to set:
    - `browserEngine.attachCdpUrl = "http://127.0.0.1:9222"`
    - Add a `My Chrome` profile (`{ id: "my-chrome", name: "My Chrome", browser: "chrome" }`)
+4. After that the Hub opens this Chrome by itself when it is needed. Set `HUB_KEEP_CHROME=0` in `.env` if it should only open when you tap **Browser** on your phone.
 
 ---
 

@@ -37,6 +37,7 @@ import { isAllowed, isPublicPath, isRemoteRequest, issuePairCode, pairAttemptAll
 import { startWatchdog, getWatchdogStatus, getAttention, acknowledgeAttention, getDashboard, retryBotThread, runWatchdogOnce, setBotMode } from './hub-watchdog.mjs';
 import { disabledHubAccounts, hubAccountDisabledMessage, isHubAccountAllowed, setHubAccountAllowed } from './openmausbot/dist-server/hub-account-policy.mjs';
 import { createLiteBrowser } from './lite-browser.mjs';
+import { createChromeKeeper } from './chrome-keeper.mjs';
 import { createBrowserHelp } from './browser-help.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -675,6 +676,16 @@ function startLocalSseTap() {
 // --- HUB-MOBILE-CDP-HELPERS-START ---
 const CDP_URL = process.env.CHROME_CDP_URL || 'http://127.0.0.1:9222';
 const liteBrowser = createLiteBrowser({ cdpUrl: CDP_URL });
+const chromeKeeper = createChromeKeeper({
+  cdpUrl: CDP_URL, dataDir: path.join(process.env.LOCALAPPDATA || '', 'AIStudioHub'), log: (m) => console.log('[Chrome]', m)
+});
+/** Bots share this Chrome only when the engine is set to attach to it. */
+function botsUseThisChrome() {
+  try {
+    const attach = JSON.parse(fs.readFileSync(path.join(OMB_DATA_DIR, 'config.json'), 'utf8')).browserEngine?.attachCdpUrl;
+    return Boolean(attach) && new URL(attach).port === new URL(CDP_URL).port;
+  } catch { return false; }
+}
 const browserHelp = createBrowserHelp({
   ombPort: OMB_PORT, dataDir: OMB_DATA_DIR, getToken: getMasterToken, liteBrowser, sendToBot: retryBotThread
 });
@@ -1295,6 +1306,7 @@ const server = http.createServer(async (req, res) => {
         let body;
         try { body = JSON.parse(raw.toString('utf8') || '{}'); } catch { return sendJson(res, 400, { ok: false, error: 'Invalid JSON body' }); }
         const step = pathname.slice('/api/hub/browser-help/'.length);
+        if (step === 'open' || step === 'take') await chromeKeeper.ensure();
         if (step === 'open') return sendJson(res, 200, await browserHelp.open(String(body.id || '')));
         if (step === 'done') return sendJson(res, 200, await browserHelp.finish(String(body.id || ''), { note: body.note }));
         if (step === 'skip') return sendJson(res, 200, await browserHelp.finish(String(body.id || ''), { skip: true, note: body.note }));
@@ -1330,6 +1342,8 @@ const server = http.createServer(async (req, res) => {
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
           return fs.createReadStream(path.join(PUBLIC_DIR, 'lite.html')).pipe(res);
         }
+        // The page's own background refresh (it sends `since`) never opens a Chrome the person closed.
+        await chromeKeeper.ensure({ start: !urlObj.searchParams.has('since') });
         if (pathname === '/api/hub/lite/tabs' && req.method === 'GET') {
           return sendJson(res, 200, { ok: true, tabs: await liteBrowser.tabs() });
         }
@@ -2103,6 +2117,9 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    // The Hub's own browser panel also needs that Chrome. If it can't start, the panel shows its own error.
+    if (/^\/api\/bots\/[^/]+\/browser\/live$/.test(pathname) && botsUseThisChrome()) await chromeKeeper.ensure().catch(() => {});
+
     const proxyReq = http.request(
       {
         hostname: '127.0.0.1',
@@ -2142,9 +2159,11 @@ const server = http.createServer(async (req, res) => {
           res.writeHead(proxyRes.statusCode || 200, outHeaders);
           if (typeof res.flushHeaders === 'function') res.flushHeaders();
 
-          // Browser frames are already paced by viewer acknowledgements. Padding can
-          // split a JPEG event across chunks and queue megabytes ahead of a tap.
-          if (/^\/api\/bots\/[^/]+\/browser\/live$/.test(pathname)) {
+          // Browser frames are already paced by viewer acknowledgements, so padding only queues
+          // megabytes ahead of a tap. A quick tunnel is the exception: it holds the first picture
+          // back until 128KB has gathered, the viewer never answers, and the view loads forever.
+          const isLiveView = /^\/api\/bots\/[^/]+\/browser\/live$/.test(pathname);
+          if (isLiveView && !/\.trycloudflare\.com$/i.test(String(req.headers.host || '').split(':')[0])) {
             proxyRes.on('error', () => res.destroy());
             res.on('close', () => proxyRes.destroy());
             proxyRes.pipe(res);
@@ -2157,10 +2176,13 @@ const server = http.createServer(async (req, res) => {
           const SSE_PAD = ': ' + ' '.repeat(131072) + '\n\n';
           let padTimer = null;
           let lastPadAt = 0;
+          let tail = '';
           const schedulePadFlush = (delayMs = 40) => {
             if (padTimer) return;
             padTimer = setTimeout(() => {
               padTimer = null;
+              // Never in the middle of an event: that would break a picture sent in several pieces.
+              if (tail && !tail.endsWith('\n\n')) return schedulePadFlush(40);
               if (!res.writableEnded && !res.destroyed) {
                 res.write(SSE_PAD);
                 lastPadAt = Date.now();
@@ -2171,9 +2193,10 @@ const server = http.createServer(async (req, res) => {
           proxyRes.on('data', (chunk) => {
             res.write(chunk);
             const text = chunk.toString('utf8');
+            tail = (tail + text).slice(-2);
             const isPing = text.includes('"kind":"ping"') || text.includes('event: heartbeat');
             if (!isPing) {
-              if (chunk.length < 131072) {
+              if (isLiveView || chunk.length < 131072) {
                 schedulePadFlush(40);
               }
             } else if (Date.now() - lastPadAt > 20000) {
@@ -2325,6 +2348,7 @@ server.listen(HUB_PORT, '127.0.0.1', () => {
   console.log(`\n⚡ AI Studio Hub v2 (OpenMausBot Base) running → http://127.0.0.1:${HUB_PORT}`);
   startOpenMausBot();
   startLocalSseTap();
+  chromeKeeper.watch(botsUseThisChrome);
   startCloudflareTunnel().catch(() => {});
   setTimeout(() => syncDataToCloudDrive(), 5000);
   try { startWatchdog({ hubPort: HUB_PORT, ombPort: OMB_PORT, getToken: getMasterToken }); } catch (e) { console.warn('[Watchdog] failed to start:', e.message); }

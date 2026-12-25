@@ -214,8 +214,16 @@ details.links .a { padding: 9px 12px; border-top: 1px solid var(--line); }
 
   async function api(path, body) {
     const opt = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
-    const r = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...opt });
-    const data = await r.json().catch(() => ({ ok: false, error: 'Bad response from Hub' }));
+    // Every wait ends: an answer, or a sentence saying what is wrong. Starting Chrome can take half a minute.
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), 45000);
+    let r, data;
+    try {
+      r = await fetch(path, { credentials: 'same-origin', cache: 'no-store', signal: stop.signal, ...opt });
+      data = await r.json();
+    } catch {
+      throw new Error('Your PC is not answering. It may be off, asleep or without internet.');
+    } finally { clearTimeout(timer); }
     if (!r.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + r.status));
     return data;
   }
@@ -374,6 +382,10 @@ details.links .a { padding: 9px 12px; border-top: 1px solid var(--line); }
   function tapItem(id) { act({ type: 'click', fields: pendingFields(), clickId: id }, { keepDirty: true }); }
   function sendFields(extra) { act({ type: 'fill', fields: pendingFields(), ...extra }, { keepDirty: true }); }
 
+  const saySlow = () => setTimeout(() => {
+    $('title').textContent = 'Starting Chrome on your PC…';
+    $('page').replaceChildren(h('div', { class: 'empty', text: 'This can take up to half a minute.' }));
+  }, 2000);
   async function load({ quiet } = {}) {
     if (busy) return;
     if (quiet && dirty.size) {
@@ -385,15 +397,18 @@ details.links .a { padding: 9px 12px; border-top: 1px solid var(--line); }
       return;
     }
     if (!quiet) setBusy(true);
+    const slow = quiet || snap ? 0 : saySlow();
     try {
-      const s = await api('/api/hub/lite/snapshot?tab=' + encodeURIComponent(tabId) + (quiet && snap ? '&since=' + encodeURIComponent(snap.hash) : ''));
+      const s = await api('/api/hub/lite/snapshot?tab=' + encodeURIComponent(tabId) + (quiet ? '&since=' + encodeURIComponent(snap?.hash || '') : ''));
       if (!s.same) render(s);
     } catch (e) {
       if (!quiet) {
-        $('title').textContent = 'Can’t reach the PC browser';
-        $('page').replaceChildren(h('div', { class: 'empty', text: e.message }));
+        snap = null;
+        $('title').textContent = 'The browser isn’t ready';
+        $('page').replaceChildren(h('div', { class: 'empty' }, h('p', { text: e.message }),
+          h('button', { class: 'btn primary', type: 'button', text: 'Try again', onclick: () => load() })));
       }
-    } finally { if (!quiet) setBusy(false); }
+    } finally { clearTimeout(slow); if (!quiet) setBusy(false); }
   }
 
   // ---------- a bot needs you / taking control ----------
@@ -708,7 +723,11 @@ details.links .a { padding: 9px 12px; border-top: 1px solid var(--line); }
     await pollHelp();
     // Go straight to the page a bot is stuck on. An old request only opens when its own link was tapped.
     const req = current();
-    if (req && req.inLite && (req.status === 'waiting' || req.id === help.id)) await showRequest(req);
+    if (req && req.inLite && (req.status === 'waiting' || req.id === help.id)) {
+      const slow = saySlow();
+      await showRequest(req);
+      clearTimeout(slow);
+    }
     if (!snap) await load();
   })();
   if (location.hash === '#screen') { history.replaceState(null, '', location.pathname + location.search); openShot(); }
