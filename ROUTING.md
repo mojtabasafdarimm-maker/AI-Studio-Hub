@@ -78,11 +78,14 @@ Before a message reaches a bot, `hub-router.mjs` decides whether it is light, st
 - Misspellings and Persian are understood. `#light`, `#standard` or `#heavy` in a message always wins.
 - The dearest families (Fable, Astra) count as heavy and are only used when nothing cheaper fits.
 - A bot set to **Fixed** on the dashboard is never re-routed.
-- Tests: `node --test` in the Hub folder. Add a message that was routed badly to `test/router-messages.mjs`.
+- Tests: `node --test "test/*.test.mjs"` in the Hub folder. Add a message that was routed badly to `test/router-messages.mjs`.
 
 ## Coordination rules (apply to every bot)
 
 - Bot-to-bot reviews stop after **2 rounds**. Then a short decision summary goes to Moji.
 - Bots do not undo automatic quota moves.
+- Bots finish what they start: they do every step they can, end with "Next:" or "Need you:" when work is left, and come back
+  on their own with `check_back`. The Hub adds this rule once to "Rules for every bot" (Settings → You and your bots → About you).
+  Edit or delete it there; the Hub will not put it back. The text is in `hub-bot-rules.mjs`.
 - Moji gets alerts for: bots waiting on him for more than 30 minutes, tasks stuck for 2+ hours,
   failed tasks or routines, and accounts that are running out.
