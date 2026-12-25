@@ -4,6 +4,438 @@
   window.__AI_STUDIO_HUB_OVERLAY__ = true;
 
   // ---------------------------------------------------------------------------
+  // The Hub panel: what needs you, what is running, what finished, how much each account has left.
+  // One copy of the code, shown in the drawer over the chats and full-screen on /dashboard.
+  // ---------------------------------------------------------------------------
+  const PANEL_CSS = `
+    .ash-panel { --p-bg: var(--color-panel, #f2f1ee); --p-card: var(--color-app, #fff); --p-ink: var(--color-ink, #0b0b0c); --p-ink2: var(--color-ink-secondary, #55555a);
+      --p-line: color-mix(in srgb, var(--p-ink) 13%, transparent); --p-soft: color-mix(in srgb, var(--p-ink) 8%, transparent);
+      --p-accent: var(--color-accent, #126fd4); --p-ok: var(--color-success, #007a44); --p-warn: var(--color-warning, #9c5b00); --p-bad: var(--color-danger, #cd2834);
+      display: flex; flex-direction: column; background: var(--p-bg); color: var(--p-ink); font: 400 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-text-size-adjust: 100%; }
+    .ash-panel * { box-sizing: border-box; }
+    .ash-panel button, .ash-panel a { font: inherit; color: inherit; text-decoration: none; -webkit-tap-highlight-color: transparent; touch-action: manipulation; cursor: pointer; }
+    .ash-panel button { border: 0; background: none; padding: 0; }
+    .ash-panel :focus-visible { outline: 2px solid var(--p-accent); outline-offset: 2px; }
+    .ash-p-head { display: flex; align-items: center; justify-content: space-between; padding: calc(6px + env(safe-area-inset-top)) 6px 6px 16px; min-height: 56px; }
+    .ash-p-head h1 { font-size: 20px; font-weight: 700; margin: 0; }
+    .ash-p-head > :last-child { display: grid; place-items: center; min-width: 44px; height: 44px; padding: 0 12px; border-radius: 12px; font-weight: 600; }
+    .ash-p-head > a:last-child { color: var(--p-accent); }
+    .ash-p-tabs { display: flex; gap: 2px; margin: 0 16px 8px; padding: 3px; border-radius: 13px; background: var(--p-soft); }
+    .ash-panel .ash-p-tabs button { flex: 1; min-height: 44px; border-radius: 10px; font-size: 14px; font-weight: 600; color: var(--p-ink2); }
+    .ash-panel .ash-p-tabs button[aria-selected=true] { background: var(--p-card); color: var(--p-ink); box-shadow: 0 1px 3px rgba(0,0,0,.14); }
+    .ash-p-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px max(16px, env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
+    .ash-p-body > * { max-width: 640px; margin-inline: auto !important; }
+    .ash-p-body h2 { font-size: 15px; font-weight: 700; margin: 18px auto 8px; }
+    .ash-p-body h2 span { color: var(--p-ink2); font-weight: 500; }
+    .ash-p-list { background: var(--p-card); border: 1px solid var(--p-line); border-radius: 14px; overflow: hidden; }
+    .ash-p-list + .ash-p-list { margin-top: 10px; }
+    .ash-p-row { display: flex; align-items: flex-start; gap: 10px; width: 100%; min-height: 56px; padding: 10px 14px; text-align: left; }
+    .ash-p-row + .ash-p-row { border-top: 1px solid var(--p-line); }
+    a.ash-p-row:active { background: var(--p-soft); }
+    .ash-p-row > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .ash-p-row b { font-weight: 600; }
+    .ash-p-row p, .ash-p-note { margin: 1px 0 0; color: var(--p-ink2); font-size: 14px; }
+    .ash-p-row p { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+    .ash-p-row time { flex: none; color: var(--p-ink2); font-size: 12.5px; line-height: 21px; }
+    .ash-p-late { color: var(--p-warn) !important; }
+    .ash-p-dot { flex: none; width: 9px; height: 9px; margin-top: 6px; border-radius: 50%; background: var(--p-accent); }
+    .ash-p-dot.need { background: var(--p-warn); } .ash-p-dot.run { background: var(--p-ok); animation: ash-p-pulse 1.6s ease-in-out infinite; }
+    @keyframes ash-p-pulse { 50% { opacity: .35; } }
+    @media (prefers-reduced-motion: reduce) { .ash-p-dot.run { animation: none; } }
+    .ash-p-btns { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 14px 12px 33px; }
+    .ash-p-beside { display: flex; align-items: center; } .ash-p-beside .ash-p-row { flex: 1; min-width: 0; padding-right: 4px; } .ash-p-beside .ash-p-btns { padding: 10px 14px 10px 0; }
+    .ash-panel .ash-p-btn { display: inline-grid; place-items: center; min-height: 44px; padding: 0 16px; border-radius: 11px; background: var(--p-soft); font-size: 14px; font-weight: 600; }
+    .ash-panel .ash-p-btn.go { background: var(--p-accent); color: var(--color-accent-ink, #fff); }
+    .ash-panel .ash-p-btn.wide { display: grid; width: 100%; margin-top: 10px; }
+    @media (max-width: 360px) { .ash-p-btns { padding-left: 14px; } .ash-panel .ash-p-btn { padding: 0 12px; } }
+    .ash-panel :is(button, input):disabled { opacity: .55; cursor: default; }
+    .ash-p-state { padding: 26px 18px; text-align: center; color: var(--p-ink2); background: var(--p-card); border: 1px solid var(--p-line); border-radius: 14px; margin-top: 8px; }
+    .ash-p-state b { display: block; color: var(--p-ink); font-size: 16px; margin-bottom: 4px; }
+    .ash-p-state .ash-p-btn { margin-top: 14px; }
+    .ash-p-stale { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 14px; margin-bottom: 10px; border-radius: 12px; background: color-mix(in srgb, var(--p-warn) 14%, transparent); font-size: 14px; }
+    .ash-p-stale span { flex: 1; }
+    .ash-panel summary { display: flex; align-items: center; min-height: 48px; font-weight: 600; font-size: 14px; color: var(--p-ink2); cursor: pointer; margin-top: 8px; }
+    .ash-panel summary::before { content: '›'; font-size: 20px; width: 18px; transition: transform .15s; } .ash-panel details[open] > summary::before { transform: rotate(90deg) translateY(-2px); } .ash-panel summary::-webkit-details-marker { display: none; }
+    .ash-p-acct { padding: 12px 14px; }
+    .ash-p-acct > header, .ash-p-set { display: flex; align-items: center; gap: 12px; min-height: 44px; }
+    .ash-p-acct > header div, .ash-p-set div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .ash-p-acct small, .ash-p-set small { display: block; color: var(--p-ink2); font-size: 12.5px; font-weight: 400; }
+    .ash-p-acct.off .ash-p-meters { opacity: .5; }
+    .ash-p-meters { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; margin-top: 8px; }
+    .ash-p-meters h3 { grid-column: 1 / -1; margin: 6px 0 0; font-size: 12.5px; font-weight: 600; color: var(--p-ink2); }
+    .ash-p-meter { font-size: 13px; color: var(--p-ink2); } .ash-p-meter b { font-size: 16px; color: var(--p-ink); font-variant-numeric: tabular-nums; }
+    .ash-p-meter i { display: block; height: 6px; margin: 3px 0; border-radius: 3px; background: var(--p-soft); overflow: hidden; } .ash-p-meter i::after { content: ''; display: block; height: 100%; width: var(--v); border-radius: 3px; background: var(--c); }
+    .ash-p-switch { flex: none; position: relative; width: 52px; height: 44px; display: grid; place-items: center; cursor: pointer; }
+    .ash-p-switch input { position: absolute; inset: 0; margin: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
+    .ash-p-switch i { width: 48px; height: 28px; border-radius: 14px; background: color-mix(in srgb, var(--p-ink) 25%, transparent); transition: background .15s; } .ash-p-switch i::after { content: ''; display: block; width: 24px; height: 24px; margin: 2px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.35); transition: transform .15s; }
+    .ash-p-switch input:checked + i { background: var(--p-ok); } .ash-p-switch input:checked + i::after { transform: translateX(20px); } .ash-p-switch input:focus-visible + i { outline: 2px solid var(--p-accent); outline-offset: 2px; }
+    .ash-p-find { width: 100%; height: 46px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--p-line); background: var(--p-card); color: var(--p-ink); font: inherit; font-size: 16px; }
+    .ash-p-code { font: 700 26px/1.3 ui-monospace, Menlo, monospace; letter-spacing: .08em; }
+    .ash-p-toast { position: absolute; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: max-content; max-width: 88%; padding: 10px 16px; border-radius: 12px; background: var(--p-ink); color: var(--p-bg); font-size: 14px; font-weight: 500; opacity: 0; transition: opacity .2s; pointer-events: none; }
+    .ash-p-toast.on { opacity: 1; }
+  `;
+  const chatUrl = (botId, threadId) => threadId ? `/?thread=${encodeURIComponent(threadId)}${botId ? `&bot=${encodeURIComponent(botId)}` : ''}` : '/';
+  const NO_ANSWER = "Can't reach your PC. It may be asleep, restarting or offline.";
+
+  function createHubPanel(root, { page = false, openChat = null, onClose = null, onNow = null } = {}) {
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const css = document.createElement('style');
+    css.textContent = PANEL_CSS;
+    document.head.append(css);
+    root.classList.add('ash-panel');
+    root.innerHTML = `<div class="ash-p-head"><h1>Hub</h1>${page ? '<a href="/">Open chats</a>' : '<button type="button" data-act="close" aria-label="Close">✕</button>'}</div>
+      <div class="ash-p-tabs" role="tablist"><button type="button" role="tab" data-tab="now">Now</button><button type="button" role="tab" data-tab="allowances">Allowances</button><button type="button" role="tab" data-tab="chats">PC chats</button></div>
+      <div class="ash-p-body" tabindex="-1"></div><div class="ash-p-toast" role="status"></div>`;
+    const body = root.querySelector('.ash-p-body');
+    const toastEl = root.querySelector('.ash-p-toast');
+    const toast = (msg) => { toastEl.textContent = msg; toastEl.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => toastEl.classList.remove('on'), 3200); };
+
+    // Every request ends: with an answer, or with a sentence the owner can act on.
+    async function ask(url, { ms = 12000, body: send, ...opts } = {}) {
+      let res;
+      try {
+        res = await window.fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(ms), ...(send ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(send) } : {}), ...opts });
+      } catch { throw new Error(NO_ANSWER); }
+      if (res.status === 401) throw new Error('This device is signed out. Get a new sign-in link from the Hub on your PC.');
+      const j = await res.json().catch(() => null);
+      if (!res.ok || !j || j.ok === false) throw Object.assign(new Error(j?.error || NO_ANSWER), { status: res.status });
+      return j;
+    }
+
+    const views = {
+      now: { url: '/api/hub/now', ms: 12000, render: renderNow },
+      allowances: { url: '/api/hub/allowances', ms: 25000, render: renderAllowances },
+      chats: { url: '/api/hub/state?only=chats', ms: 20000, render: renderChats },
+      devices: { url: '/api/hub/health', ms: 8000, render: renderDevices }
+    };
+    let tab = 'now';
+    let shown = page;
+    let painted = null;
+    const more = new Set();
+
+    async function load(name, extra = '') {
+      const v = views[name];
+      if (v.busy) return v.busy;
+      v.slow = setTimeout(() => { v.waiting = true; paint(name); }, 4000);
+      v.busy = (async () => {
+        try { v.data = await ask(v.url + extra, { ms: v.ms }); v.at = Date.now(); v.error = ''; }
+        catch (e) { v.error = e.message; }
+        clearTimeout(v.slow);
+        v.busy = null; v.waiting = false;
+        const done = () => { if (name === 'now') onNow?.(v.data && withUnfinished(v.data), v.error); paint(name); };
+        done();
+        if (name === 'now' && !v.error && await loadUnfinished()) done();
+      })();
+      paint(name);
+      return v.busy;
+    }
+
+    // Work that was started and dropped (hub loose-ends). Asked at most once a minute; without it the section is simply not there.
+    let unfinished = null;
+    let unfinishedAt = 0;
+    async function loadUnfinished(force) {
+      if (!force && Date.now() - unfinishedAt < 60000) return;
+      unfinishedAt = Date.now();
+      try { unfinished = await ask('/api/hub/loose-ends', { ms: 8000 }); }
+      catch (e) { if (e.status === 404) unfinished = null; }
+      return true;
+    }
+    const ASKS = new Set(['question', 'approval', 'needs-you']);
+    const WATCHED = /^(failed|run-failed|stuck|routine-failed|routine-missed|needs-you)$/;
+    /** One card per chat: what is live wins, then the unfinished list, which replaces the older watchdog items. */
+    function withUnfinished(d) {
+      if (!unfinished) return { ...d, unfinished: [], reminders: [] };
+      const has = new Set(unfinished.items.map((i) => i.threadId).filter(Boolean));
+      const live = d.needsYou.filter((n) => !(n.hide && WATCHED.test(n.kind)) && !(n.kind === 'failed' && has.has(n.threadId)));
+      const covered = new Set(live.map((n) => n.threadId).filter(Boolean));
+      const extra = unfinished.items.filter((i) => !covered.has(i.threadId));
+      const busy = new Set(d.working.map((w) => w.threadId));
+      const items = extra.filter((i) => !busy.has(i.threadId) || i.why === 'stuck').map((i) => ({ ...i, step: true, ...(/^\/lite\?/.test(i.url || '') ? { href: i.url } : {}) }));
+      for (const i of items) covered.add(i.threadId);
+      const rest = (list) => list.filter((r) => !covered.has(r.threadId));
+      return { ...d, needsYou: [...live, ...items.filter((i) => ASKS.has(i.why))], unfinished: items.filter((i) => !ASKS.has(i.why)), reminders: unfinished.reminders || [], later: unfinished.later || 0, working: rest(d.working), finished: rest(d.finished) };
+    }
+
+    const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    const ago = (ms) => {
+      const m = Math.round((Date.now() - ms) / 60000);
+      if (!ms) return '';
+      return m < 1 ? 'now' : m < 60 ? `${m} min` : m < 24 * 60 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} d`;
+    };
+
+    function paint(name = tab) {
+      if (name !== tab || !shown) return;
+      const v = views[name];
+      let html;
+      if (v.data) {
+        html = (v.error ? `<div class="ash-p-stale"><span>${esc(v.error)} This is from ${clock(v.at)}.</span><button type="button" class="ash-p-btn" data-act="again">Try again</button></div>` : '') + v.render(v.data);
+      } else if (v.error) {
+        html = `<div class="ash-p-state" role="alert"><b>No answer</b>${esc(v.error)}<br><button type="button" class="ash-p-btn go" data-act="again">Try again</button></div>`;
+      } else {
+        html = `<div class="ash-p-state" role="status">${v.waiting ? '<b>Still waiting</b>Your PC is slow to answer. This stops by itself if it can\'t be reached.' : 'Checking…'}</div>`;
+      }
+      if (html === painted) return;
+      painted = html;
+      const target = name === 'chats' && v.data ? chatsList() : body;
+      const top = body.scrollTop;
+      target.innerHTML = html;
+      body.scrollTop = top;
+    }
+
+    // ---- Now
+    function link(row, cls, inner) {
+      return `<a class="${cls}" href="${esc(row.href || chatUrl(row.botId, row.threadId))}"${row.href ? '' : ` data-bot="${esc(row.botId)}" data-thread="${esc(row.threadId)}"${row.current ? ' data-current' : ''}`}>${inner}</a>`;
+    }
+    function rows(list, key, line) {
+      const all = more.has(key) || list.length <= 6;
+      return `<div class="ash-p-list">${(all ? list : list.slice(0, 5)).map(line).join('')}</div>${all ? '' : `<button type="button" class="ash-p-btn wide" data-act="more" data-key="${key}">Show all ${list.length}</button>`}`;
+    }
+    function stepCard(i) {
+      const step = (name, label, go) => `<button type="button" class="ash-p-btn${go ? ' go' : ''}" data-act="step" data-step="${name}" data-key="${esc(i.id)}">${label}</button>`;
+      const open = i.threadId || i.href;
+      const text = `<span class="ash-p-dot need"></span><div><b>${esc(i.bot)}${i.title ? `: ${esc(i.title)}` : ''}</b><p>${esc(i.reason)}</p></div><time>${ago(i.at)}</time>`;
+      return `<div class="ash-p-list">${open ? link(i, 'ash-p-row', text) : `<div class="ash-p-row">${text}</div>`}<div class="ash-p-btns">${i.canFinish ? step('finish', 'Finish it', true) : open ? link(i, 'ash-p-btn go', i.href ? 'Open browser' : ASKS.has(i.why) ? 'Answer' : 'Open chat') : ''}${step('tomorrow', 'Tomorrow')}${step('drop', 'Drop it')}</div></div>`;
+    }
+    function renderNow(live) {
+      const d = withUnfinished(live);
+      const head = (t, n) => `<h2>${t} <span>${n}</span></h2>`;
+      const need = (i) => {
+        if (i.step) return stepCard(i);
+        const opens = i.threadId || i.href;
+        const buttons = [
+          opens && link(i, 'ash-p-btn go', i.href ? 'Open browser' : i.kind === 'question' ? 'Answer' : 'Open chat'),
+          i.retry && i.botId && i.threadId && `<button type="button" class="ash-p-btn" data-act="retry" data-bot="${esc(i.botId)}" data-thread="${esc(i.threadId)}">Try again</button>`,
+          i.hide && `<button type="button" class="ash-p-btn" data-act="hide" data-key="${esc(i.hide)}">Hide</button>`
+        ].filter(Boolean);
+        const beside = buttons.length === 1; // a lone button fits next to the text
+        const text = `<span class="ash-p-dot need"></span><div><b>${esc(i.title)}</b><p>${esc(i.text)}</p></div>${beside ? '' : `<time>${ago(i.at)}</time>`}`;
+        return `<div class="ash-p-list${beside ? ' ash-p-beside' : ''}">${opens ? link(i, 'ash-p-row', text) : `<div class="ash-p-row">${text}</div>`}<div class="ash-p-btns">${buttons.join('')}</div></div>`;
+      };
+      const needs = more.has('needs') || d.needsYou.length <= 4 ? d.needsYou : d.needsYou.slice(0, 3);
+      return (d.needsYou.length
+        ? head('Needs you', d.needsYou.length) + needs.map(need).join('') + (needs.length < d.needsYou.length ? `<button type="button" class="ash-p-btn wide" data-act="more" data-key="needs">Show all ${d.needsYou.length}</button>` : '')
+        : `<div class="ash-p-state"><b>Nothing needs you</b>${d.working.length ? '' : 'No bot is working right now.'}</div>`)
+        + (d.working.length ? head('Working', d.working.length) + rows(d.working, 'working', (w) => link(w, 'ash-p-row', `<span class="ash-p-dot run"></span><div><b>${esc(w.name)}</b><p>${esc(w.text || 'Working on it')}</p>${w.quietSince ? `<p class="ash-p-late">Nothing new for ${ago(w.quietSince)}. It may be stuck.</p>` : ''}</div><time>${ago(w.at)}</time>`)) : '')
+        + (d.finished.length ? head('Finished, not read yet', d.finished.length) + rows(d.finished, 'finished', (f) => link(f, 'ash-p-row', `<span class="ash-p-dot"></span><div><b>${esc(f.name)}</b><p>${esc(f.text)}</p></div><time>${ago(f.at)}</time>`)) : '')
+        + (d.unfinished.length ? head('Left unfinished', d.unfinished.length) + (more.has('unfinished') || d.unfinished.length <= 4 ? d.unfinished : d.unfinished.slice(0, 3)).map(stepCard).join('') + (more.has('unfinished') || d.unfinished.length <= 4 ? '' : `<button type="button" class="ash-p-btn wide" data-act="more" data-key="unfinished">Show all ${d.unfinished.length}</button>`) : '')
+        + (d.later ? `<p class="ash-p-note" style="margin-top:8px">${d.later} put off until later.</p>` : '')
+        + (d.reminders.length ? head('Reminders', d.reminders.length) + d.reminders.map((m) => `<div class="ash-p-list"><div class="ash-p-row"><div><b>${esc(m.title)}</b><p${m.overdue ? ' class="ash-p-late"' : ''}>${m.overdue ? 'Was due ' : ''}${esc(new Date(m.at).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</p></div></div><div class="ash-p-btns" style="padding-left:14px"><button type="button" class="ash-p-btn go" data-act="step" data-step="done" data-key="${esc(m.id)}">Done</button><button type="button" class="ash-p-btn" data-act="step" data-step="tomorrow" data-key="${esc(m.id)}">Tomorrow</button></div></div>`).join('') : '')
+        + (d.goodToKnow.length ? `<details${more.has('fyi') ? ' open' : ''} data-key="fyi"><summary>Good to know, nothing to do (${d.goodToKnow.length})</summary><div class="ash-p-list">${d.goodToKnow.map((g) => `<div class="ash-p-row"><div><b>${esc(g.title)}</b><p>${esc(g.text)}</p></div><time>${ago(g.at)}</time></div>`).join('')}</div></details>` : '')
+        + '<button type="button" class="ash-p-btn wide" data-act="devices" style="margin-top:22px">Add another phone or computer</button>';
+    }
+
+    // ---- Allowances
+    let router = null;
+    let resets = null;
+    let modes = null;
+    let saving = false;
+    const lastKnown = {};
+    const resetBalanceUrl = "/C:/Users/msafdari/AppData/Local/AIStudioHub/openmausbot-data/hub-codex-reset-meters.json";
+    const refill = (iso) => {
+      const ms = Date.parse(iso) - Date.now();
+      if (!(ms > 0)) return '';
+      if (ms < 3600e3) return `refills in ${Math.max(1, Math.round(ms / 60000))} min`;
+      return ms < 20 * 3600e3 ? `refills in ${Math.round(ms / 3600e3)} h` : `refills ${new Date(Date.parse(iso)).toLocaleString([], { weekday: 'short', hour: 'numeric' })}`;
+    };
+    function meter(key, label, w) {
+      // An account that stops reporting for a moment keeps its last number until that window resets.
+      let old = false;
+      if (Number.isFinite(w?.remainingPercent)) lastKnown[key] = w;
+      else if (lastKnown[key] && !(Date.parse(lastKnown[key].resetsAt) < Date.now())) { w = lastKnown[key]; old = true; }
+      if (!Number.isFinite(w?.remainingPercent)) return `<div class="ash-p-meter"><b>?</b> ${label}<i style="--v:0"></i>not reported</div>`;
+      const p = Math.max(0, Math.min(100, Math.round(w.remainingPercent)));
+      const note = [refill(w.resetsAt), old ? 'last known' : ''].filter(Boolean).join(', ');
+      return `<div class="ash-p-meter"><b>${p}%</b> ${label}<i style="--v:${p}%;--c:var(--p-${p <= 10 ? 'bad' : p <= 30 ? 'warn' : 'ok'})"></i>${esc(note)}</div>`;
+    }
+    const toggle = (attrs, on, label) => `<label class="ash-p-switch"><input type="checkbox" ${attrs}${on ? ' checked' : ''}${saving ? ' disabled' : ''} aria-label="${esc(label)}"><i></i></label>`;
+    const left = (a) => { const n = [a.fiveHour, a.weekly].map((w) => w?.remainingPercent).filter(Number.isFinite); return n.length ? Math.min(...n) : null; };
+    function accountsOf(d) {
+      const off = new Set(d.disabledAccounts || []);
+      const custom = (id) => /-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id || ''));
+      const signedOut = (d.disconnected || []).filter((a) => a.email || a.assignedBots?.length || custom(a.instanceId) || off.has(a.instanceId)).map((a) => ({ ...a, signedOut: true }));
+      const seen = new Set();
+      return [...(d.accounts || []), ...(d.unmetered || []), ...signedOut].filter((a) => a?.instanceId && !seen.has(a.instanceId) && seen.add(a.instanceId)).map((a) => ({ ...a, off: off.has(a.instanceId), name: a.displayName || a.instanceId }));
+    }
+    function renderResets(accounts) {
+      if (!Number.isFinite(resets?.observedAt) || Math.abs(Date.now() - resets.observedAt) > 20 * 60e3) return '';
+      const day = (v) => Number.isFinite(Date.parse(v)) ? new Date(v).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric' }) : '';
+      const lines = accounts.flatMap((a) => {
+        const b = resets.accounts?.[a.instanceId];
+        if (b?.status !== 'reported' || !Number.isSafeInteger(b.availableCount) || b.availableCount < 1) return [];
+        const ends = (Array.isArray(b.details) ? b.details : []).map((c) => day(c.expiresAt)).filter(Boolean);
+        return [`<div class="ash-p-row"><div><b>${esc(a.name)}</b><p>${b.availableCount} to use${ends.length ? `, expires ${esc(ends.join(' and '))}` : ''}</p></div></div>`];
+      });
+      return lines.length ? `<h2>Earned Codex resets</h2><div class="ash-p-list">${lines.join('')}</div>` : '';
+    }
+    function renderAllowances(d) {
+      const accounts = accountsOf(d);
+      const low = accounts.filter((a) => !a.off && left(a) !== null && left(a) <= 10);
+      const card = (a) => {
+        const pools = (Array.isArray(a.models) ? a.models : []).filter((p) => p.windows?.length);
+        const gemini = a.driver === 'antigravity' || /^antigravity/.test(a.instanceId);
+        return `<div class="ash-p-list ash-p-acct${a.off ? ' off' : ''}"><header><div><b>${esc(a.name)}</b>${/@/.test(a.email || '') ? `<small>${esc(a.email)}</small>` : ''}${a.off ? '<small>Off: bots leave this account alone</small>' : ''}</div>${toggle(`data-account="${esc(a.instanceId)}"`, !a.off, `Bots may use ${a.name}`)}</header>
+          ${a.signedOut ? '<p class="ash-p-note">Signed out. Sign in again on your PC.</p>' : a.fiveHour || a.weekly || pools.length || lastKnown[a.instanceId + ':5'] ? `<div class="ash-p-meters">${gemini && pools.length ? '<h3>Gemini</h3>' : ''}${meter(a.instanceId + ':5', '5-hour', a.fiveHour)}${meter(a.instanceId + ':w', 'week', a.weekly)}${pools.map((p) => `<h3>${esc(p.name)}</h3>`
+            + meter(`${a.instanceId}:${p.name}:5`, '5-hour', p.windows.find((w) => /5-hour|pool/i.test(w.label || ''))) + meter(`${a.instanceId}:${p.name}:w`, 'week', p.windows.find((w) => /weekly/i.test(w.label || '')))).join('')}</div>` : '<p class="ash-p-note">This account does not say how much is left.</p>'}</div>`;
+      };
+      return `<p class="ash-p-note" style="margin:6px auto 12px">${low.length ? `<b class="ash-p-late">Almost empty: ${esc(low.map((a) => a.name).join(', '))}.</b> ` : ''}${accounts.length ? 'How much is left on each account. The switch decides if bots may use it.' : ''}</p>
+        ${accounts.map(card).join('') || '<div class="ash-p-state">No AI accounts are signed in yet.</div>'}
+        <button type="button" class="ash-p-btn wide" data-act="recheck"${views.allowances.busy ? ' disabled' : ''}>${views.allowances.busy ? 'Checking…' : `Checked ${clock(d.observedAt || views.allowances.at)}. Check again`}</button>
+        ${renderResets(accounts)}
+        <h2>Choosing the AI</h2><div class="ash-p-list"><div class="ash-p-row ash-p-set"><div><b>Pick the best AI for each message</b><small>${router?.enabled === false ? 'Off: every bot stays on the AI you gave it.' : 'On: the Hub matches the AI to the job.'}</small></div>${router ? toggle('data-router', router.enabled, 'Pick the best AI for each message') : ''}</div></div>
+        <details${more.has('modes') ? ' open' : ''} data-key="modes"><summary>Bots that must stay on one account</summary>${modes ? `<p class="ash-p-note" style="margin:0 auto 8px">When an account is nearly empty the Hub moves its bots to another one, and back later. Switch a bot off here to keep it where it is.</p><div class="ash-p-list">${modes.map((b) => `<div class="ash-p-row ash-p-set"><div><b>${esc(b.name)}</b><small>${esc(b.account || '')}</small></div>${toggle(`data-mode="${esc(b.id)}"`, b.mode !== 'fixed', `Hub may move ${b.name}`)}</div>`).join('')}</div>` : `<p class="ash-p-note">${esc(views.allowances.modesError || 'Checking…')}</p>`}</details>`;
+    }
+    async function loadAllowances() {
+      ask('/api/hub/router').then((r) => { router = r; paint('allowances'); }).catch(() => {});
+      window.fetch(resetBalanceUrl, { cache: 'no-store', signal: AbortSignal.timeout(5500) }).then((r) => r.ok ? r.json() : null).then((r) => { resets = r; paint('allowances'); }).catch(() => {});
+      await load('allowances');
+      const d = views.allowances.data;
+      if (d && Date.now() - (d.observedAt || 0) > 3 * 60e3) load('allowances', '?refresh=1');
+    }
+    function loadModes() {
+      if (modes) return;
+      ask('/api/hub/dashboard-data', { ms: 30000 }).then((d) => { modes = d.bots; }).catch((e) => { views.allowances.modesError = e.message; }).finally(() => paint('allowances'));
+    }
+
+    // ---- PC chats
+    let query = '';
+    let found = null;
+    let findTimer = null;
+    const source = (o) => ({ antigravity: 'Antigravity', vscode: 'VS Code' }[String(o || '').toLowerCase()] || 'Codex');
+    function chatsList() {
+      let list = body.querySelector('.ash-p-results');
+      if (!list) {
+        body.innerHTML = `<input class="ash-p-find" type="search" placeholder="Find an old chat on your PC" aria-label="Find an old chat on your PC" enterkeyhint="search" value="${esc(query)}"><div class="ash-p-results"></div>`;
+        list = body.querySelector('.ash-p-results');
+      }
+      return list;
+    }
+    function renderChats(d) {
+      const chat = (c, open) => `<div class="ash-p-list"><div class="ash-p-row"><div><b>${esc(c.title)}</b><p>${esc(open ? String(c.reason || '').replace(/^(Paused mid-task|Open CHECKPOINT\.md item): /, 'Last: ').replace(/^Unanswered prompt: /, 'Never answered: ') : c.snippet || '')}</p><p>${esc([source(c.origin), c.projectName].filter(Boolean).join(' · '))}</p></div><time>${ago(c.updatedMs || (c.hoursIdle ? Date.now() - c.hoursIdle * 3600e3 : 0))}</time></div>
+        <div class="ash-p-btns" style="padding-left:14px"><button type="button" class="ash-p-btn go" data-act="continue" data-key="${esc(c.id)}">Continue here</button>${open ? `<button type="button" class="ash-p-btn" data-act="drop" data-key="${esc(c.id)}">Hide</button>` : ''}</div></div>`;
+      if (query) {
+        if (found?.q !== query) return '<div class="ash-p-state" role="status">Looking…</div>';
+        return found.error ? `<div class="ash-p-state">${esc(found.error)}</div>` : found.list.length ? `<h2>Found <span>${found.list.length}</span></h2>${found.list.map((c) => chat(c)).join('')}` : `<div class="ash-p-state">No old chat mentions “${esc(query)}”.</div>`;
+      }
+      const open = d.radar?.stalledTasks || [];
+      const some = more.has('open') || open.length <= 6 ? open : open.slice(0, 5);
+      const ids = new Set(open.map((c) => c.id));
+      const recent = (d.recentNative || []).filter((c) => !ids.has(c.id));
+      return (open.length ? `<h2>Left unfinished <span>${open.length}</span></h2>${some.map((c) => chat(c, true)).join('')}${some.length < open.length ? `<button type="button" class="ash-p-btn wide" data-act="more" data-key="open">Show all ${open.length}</button>` : ''}` : '')
+        + (recent.length ? `<h2>Recent</h2>${recent.map((c) => chat(c)).join('')}` : open.length ? '' : '<div class="ash-p-state">Chats you had in Antigravity, Codex or VS Code on your PC show up here, so a bot can carry them on.</div>');
+    }
+    function find() {
+      clearTimeout(findTimer);
+      const q = query;
+      if (!q) { paint('chats'); return; }
+      findTimer = setTimeout(async () => {
+        let next;
+        try { next = { q, list: (await ask('/api/hub/search?q=' + encodeURIComponent(q), { ms: 15000 })).matches || [] }; }
+        catch (e) { next = { q, error: e.message }; }
+        if (q === query) { found = next; paint('chats'); }
+      }, 350);
+      paint('chats');
+    }
+
+    // ---- Add a device
+    let pair = null;
+    function renderDevices(d) {
+      return `<h2>Add another phone or computer</h2><div class="ash-p-list ash-p-acct">${pair
+        ? `<p class="ash-p-note">Open this link on the other device. It works once, within 24 hours.</p><p class="ash-p-code">${esc(pair.code)}</p><p class="ash-p-note" style="word-break:break-all">${esc(pair.link)}</p><button type="button" class="ash-p-btn go wide" data-act="share">${navigator.share ? 'Send the link' : 'Copy the link'}</button>`
+        : '<p class="ash-p-note">You get a private link. Whoever opens it can use your Hub, so only send it to your own devices.</p><button type="button" class="ash-p-btn go wide" data-act="pair">Make a sign-in link</button>'}</div>
+        <p class="ash-p-note" style="margin-top:14px">${d.tunnelStatus === 'active' ? 'Your Hub can be reached from outside your home.' : 'Your Hub can only be reached from your PC right now. It keeps trying to connect by itself.'}</p>
+        ${d.gatewayUrl ? `<p class="ash-p-note" style="word-break:break-all">Its address: ${esc(d.gatewayUrl)}</p>` : ''}`;
+    }
+
+    // ---- wiring
+    function show(name) {
+      tab = name;
+      painted = null;
+      root.querySelectorAll('[role=tab]').forEach((t) => t.setAttribute('aria-selected', String(t.dataset.tab === name)));
+      body.innerHTML = '';
+      body.scrollTop = 0;
+      views[name].error = '';
+      paint();
+      if (name === 'allowances') loadAllowances(); else load(name);
+    }
+    async function press(btn, doing, work, done) {
+      const label = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = doing;
+      try { await work(); if (done) toast(done); }
+      catch (e) { toast(e.message); btn.disabled = false; btn.textContent = label; }
+    }
+    const acts = {
+      close: () => onClose?.(),
+      again: () => { views[tab].error = ''; unfinishedAt = 0; tab === 'allowances' ? loadAllowances() : load(tab); },
+      more: (b) => { more.add(b.dataset.key); paint(); },
+      devices: () => show('devices'),
+      recheck: () => load('allowances', '?refresh=1'),
+      retry: (b) => press(b, 'Sending…', async () => { await ask('/api/hub/retry', { ms: 30000, body: { botId: b.dataset.bot, threadId: b.dataset.thread } }); setTimeout(() => load('now'), 3000); }, 'Sent. The bot is trying again.'),
+      hide: (b) => press(b, 'Hiding…', async () => { await ask('/api/hub/attention/ack', { body: { keys: [b.dataset.key] } }); await load('now'); }),
+      step: (b) => press(b, 'One moment…', async () => {
+        const again = async () => { await loadUnfinished(true); painted = null; paint('now'); };
+        try { toast((await ask(`/api/hub/loose-ends/${b.dataset.step}`, { ms: 30000, body: { id: b.dataset.key } })).text); await again(); }
+        catch (e) { if (e.status === 409) await again(); throw e; }
+      }),
+      drop: (b) => press(b, 'Hiding…', async () => { await ask('/api/hub/dismiss-stalled', { body: { threadId: b.dataset.key } }); const r = views.chats.data.radar; r.stalledTasks = r.stalledTasks.filter((c) => c.id !== b.dataset.key); paint('chats'); }),
+      continue: (b) => press(b, 'Starting…', async () => { const r = await ask('/api/hub/continue-in-omb', { ms: 30000, body: { threadId: b.dataset.key } }); go(r.botId, r.threadId); }),
+      pair: (b) => press(b, 'Making a link…', async () => { pair = await ask('/api/hub/pair-link', { method: 'POST' }); paint('devices'); }),
+      share: async () => {
+        try { if (navigator.share) await navigator.share({ url: pair.link }); else { await navigator.clipboard.writeText(pair.link); toast('Copied'); } }
+        catch (e) { if (e.name !== 'AbortError') toast('Press and hold the link to copy it.'); }
+      }
+    };
+    const go = (botId, threadId, current) => openChat ? openChat(botId, threadId, current) : location.assign(chatUrl(botId, threadId));
+    root.addEventListener('click', (e) => {
+      const t = e.target.closest('[data-tab], [data-act], a[data-thread]');
+      if (!t || t.disabled) return;
+      if (t.dataset.tab) show(t.dataset.tab);
+      else if (t.dataset.act) acts[t.dataset.act](t);
+      else if (openChat && !e.metaKey && !e.ctrlKey) { e.preventDefault(); go(t.dataset.bot, t.dataset.thread, t.dataset.current !== undefined); }
+    });
+    root.addEventListener('toggle', (e) => {
+      const key = e.target.dataset?.key;
+      if (!key) return;
+      if (e.target.open) more.add(key); else more.delete(key);
+      if (key === 'modes' && e.target.open) loadModes();
+    }, true);
+    root.addEventListener('input', (e) => { if (e.target.matches('.ash-p-find')) { query = e.target.value.trim(); find(); } });
+    root.addEventListener('change', async (e) => {
+      const { account, router: isRouter, mode } = e.target.dataset;
+      const on = e.target.checked;
+      if (account === undefined && isRouter === undefined && mode === undefined) return;
+      saving = true;
+      try {
+        if (account !== undefined) {
+          const r = await ask('/api/hub/account-access', { body: { instanceId: account, allowed: on } });
+          views.allowances.data.disabledAccounts = r.disabledAccounts;
+          toast(on ? 'Bots may use this account again.' : 'Bots will leave this account alone. It stays signed in.');
+        } else if (mode !== undefined) {
+          await ask('/api/hub/bot-mode', { ms: 50000, body: { botId: mode, mode: on ? 'auto' : 'fixed' } });
+          modes.find((b) => b.id === mode).mode = on ? 'auto' : 'fixed';
+        } else router = await ask('/api/hub/router/toggle', { body: { enabled: on } });
+      } catch (err) { toast(err.message); }
+      saving = false;
+      painted = null;
+      paint();
+    });
+    setInterval(() => { if (shown && !document.hidden && tab === 'now') load('now'); }, 20000);
+    document.addEventListener('visibilitychange', () => { if (shown && !document.hidden && tab === 'now') load('now'); });
+    if (page) show('now');
+    return {
+      open(name = 'now') { shown = true; show(name); },
+      close() { shown = false; },
+      get isOpen() { return shown; },
+      refreshNow: () => load('now')
+    };
+  }
+
+  if (document.currentScript?.dataset.hubPage !== undefined) { // /dashboard: just the panel, without the chats around it
+    createHubPanel(document.getElementById('hub'), { page: true });
+    return;
+  }
+
+  // ---------------------------------------------------------------------------
   // 0. Cloudflare-Proof JSON-Polled EventSource for /api/events
   //    Cloudflare Quick Tunnels buffer chunked text/event-stream responses in
   //    128KB blocks and cancel idle HTTP/2 streams on mobile. By routing
@@ -50,6 +482,7 @@
     document.addEventListener('DOMContentLoaded', brandTitle, { once: true });
   } else brandTitle();
   let onLiveBotEvent = null;
+  let lastEventAt = Date.now();
 
   class HubPolledEventSource {
     constructor(url) {
@@ -61,28 +494,26 @@
       this._closed = false;
       this._seq = null;
       this._timer = null;
-      this._inFlight = false;
+      this._ctrl = null; // the request on its way, if any
       this._consecutiveFailures = 0;
       activeEventSources.add(this);
       this._start();
     }
 
     async _poll() {
-      if (this._closed || this._inFlight) return;
-      if (document.hidden) return;
-      this._inFlight = true;
-      const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-      const abortTimer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch {} }, 8000) : null;
+      if (this._closed || this._ctrl || document.hidden) return;
+      const ctrl = this._ctrl = new AbortController();
+      const abortTimer = setTimeout(() => ctrl.abort(), 8000);
       try {
         const q = this._seq === null ? '' : `?since=${this._seq}`;
         const res = await origFetch(`/api/hub/events-poll${q}`, {
           cache: 'no-store',
           credentials: 'include',
-          ...(ctrl ? { signal: ctrl.signal } : {})
+          signal: ctrl.signal
         });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const payload = await res.json();
-        if (this._closed) return;
+        if (this._closed || this._ctrl !== ctrl) return;
         this._consecutiveFailures = 0;
 
         if (this.readyState === 0) {
@@ -95,6 +526,7 @@
         this._seq = payload.seq;
         const events = payload.events || [];
         if (events.length > 0) {
+          if (q) lastEventAt = Date.now();
           let hasBotEv = false;
           for (const ev of events) {
             if (this._closed) return;
@@ -121,20 +553,31 @@
           this.onmessage({ data: '{"kind":"ping"}', lastEventId: '' });
         }
       } catch {
+        if (this._ctrl !== ctrl) return; // given up on purpose after the phone woke up
         this._consecutiveFailures += 1;
         // Tolerate brief mobile hiccups (1-2 failed polls) before triggering OpenMausBot's "Reconnecting..." UI
         if (this._consecutiveFailures >= 3 && !this._closed && typeof this.onerror === 'function') {
           this.onerror(new Event('error'));
         }
       } finally {
-        if (abortTimer) clearTimeout(abortTimer);
-        this._inFlight = false;
+        clearTimeout(abortTimer);
+        if (this._ctrl === ctrl) this._ctrl = null;
       }
     }
 
-    _start() {
-      setTimeout(() => this._poll(), 5);
-      this._timer = setInterval(() => this._poll(), 1200);
+    // Quick while something is happening, slower after a minute of silence, nothing while the phone is locked.
+    _start(delay = 5) {
+      this._timer = setTimeout(async () => {
+        await this._poll();
+        if (!this._closed) this._start(Date.now() - lastEventAt < 60000 ? 1200 : 3500);
+      }, delay);
+    }
+
+    // A request sent before the phone was locked may never come back: drop it and ask again now.
+    wake() {
+      this._ctrl?.abort();
+      this._ctrl = null;
+      this._poll();
     }
 
     close() {
@@ -142,7 +585,7 @@
       this.readyState = 2; // CLOSED
       activeEventSources.delete(this);
       if (this._timer) {
-        clearInterval(this._timer);
+        clearTimeout(this._timer);
         this._timer = null;
       }
     }
@@ -162,6 +605,7 @@
   window.EventSource.CLOSED = 2;
 
   function nudgeAllEventSources() {
+    lastEventAt = Date.now();
     for (const es of activeEventSources) {
       es._poll();
     }
@@ -176,14 +620,14 @@
     if (banner) banner.remove();
     banner = document.createElement('div');
     banner.id = 'ash-auth-banner';
-    banner.style.cssText = 'position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:99999;background:#0f172a;color:#f8fafc;border:1px solid #38bdf8;border-radius:14px;padding:12px 16px;box-shadow:0 12px 32px rgba(0,0,0,0.55);display:flex;align-items:center;gap:10px;max-width:min(92vw,420px);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:13px;';
+    banner.style.cssText = 'position:fixed;top:calc(16px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:99999;background:#0f172a;color:#f8fafc;border:1px solid #38bdf8;border-radius:14px;padding:12px 16px;box-shadow:0 12px 32px rgba(0,0,0,0.55);display:flex;align-items:center;gap:10px;max-width:min(92vw,420px);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:13px;';
     banner.innerHTML = `
       <div style="flex:1;min-width:0;">
-        <div style="font-weight:700;color:#38bdf8;margin-bottom:2px;">🔗 Browser blocked pop-up</div>
-        <div style="font-size:11.5px;color:#cbd5e1;">Tap below to open the sign-in page:</div>
+        <div style="font-weight:700;color:#38bdf8;margin-bottom:2px;">One more tap</div>
+        <div style="font-size:11.5px;color:#cbd5e1;">The sign-in page could not open by itself.</div>
       </div>
-      <a href="${String(authUrl).replace(/"/g, '&quot;')}" target="_blank" rel="noopener noreferrer" id="ash-auth-open-link" style="padding:7px 12px;border-radius:8px;background:linear-gradient(135deg,#6366f1,#8b5cf6);color:#fff;font-weight:700;text-decoration:none;white-space:nowrap;">Sign In ↗</a>
-      <button id="ash-auth-dismiss" style="padding:6px 9px;border-radius:8px;border:1px solid rgba(148,163,184,0.3);background:transparent;color:#94a3b8;cursor:pointer;">✕</button>
+      <a href="${String(authUrl).replace(/"/g, '&quot;')}" target="_blank" rel="noopener noreferrer" id="ash-auth-open-link" style="display:grid;place-items:center;min-height:44px;padding:0 14px;border-radius:10px;background:linear-gradient(135deg,#6366f1,#8b5cf6);color:#fff;font-weight:700;text-decoration:none;white-space:nowrap;">Open</a>
+      <button id="ash-auth-dismiss" aria-label="Close" style="min-width:44px;height:44px;border-radius:10px;border:1px solid rgba(148,163,184,0.3);background:transparent;color:#94a3b8;cursor:pointer;">✕</button>
     `;
     document.body.appendChild(banner);
     banner.querySelector('#ash-auth-open-link')?.addEventListener('click', () => {
@@ -240,7 +684,9 @@
   };
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) nudgeAllEventSources();
+    if (document.hidden) return;
+    lastEventAt = Date.now();
+    for (const es of activeEventSources) es.wake();
   });
   window.addEventListener('focus', () => nudgeAllEventSources());
 
@@ -254,172 +700,37 @@
     }
     #ash-pill {padding:4px 0;border-top:1px solid var(--color-hairline,currentColor)}
     #ash-shortcuts {justify-content:flex-end; position:relative; padding:0 4px}
-    .ash-pill-seg {border:0;background:transparent;color:inherit;text-decoration:none;font:inherit;font-size:12px;
-      line-height:1.3;border-radius:6px;cursor:pointer;padding:6px 8px}
+    .ash-pill-seg {display:inline-flex;align-items:center;gap:6px;border:0;background:transparent;color:inherit;font:inherit;font-size:14px;
+      line-height:1.3;border-radius:10px;cursor:pointer;padding:4px 12px;min-height:36px;text-decoration:none;touch-action:manipulation}
     .ash-pill-seg:hover,.ash-pill-seg:focus-visible {background:var(--color-inset,rgba(128,128,128,.12))}
     .ash-pill-seg:disabled {opacity:.6}
+    #ash-shortcuts .ash-pill-seg {font-size:13px}
+    html[data-ash-needs] #ash-btn-hub::after, html[data-ash-needs] button[aria-label="Open bot list"]::after {
+      content:var(--ash-needs); min-width:18px; height:18px; padding:0 5px; box-sizing:border-box; border-radius:9px;
+      background:var(--color-warning,#9c5b00); color:var(--color-app,#fff); font:700 11px/18px system-ui,sans-serif; text-align:center }
+    html[data-ash-needs] button[aria-label="Open bot list"]::after {position:absolute; top:-3px; right:-3px; pointer-events:none}
+    #ash-summary {display:block; min-height:44px; margin:0 auto; padding:4px 14px; border:0; border-radius:12px; background:none;
+      color:var(--color-ink-secondary,inherit); font-family:inherit; font-size:14px; font-weight:500; line-height:1.35; cursor:pointer; touch-action:manipulation}
+    #ash-summary:hover,#ash-summary:focus-visible {background:var(--color-inset,rgba(128,128,128,.12))}
+    #ash-summary b {font-weight:600; color:var(--color-warning,#9c5b00)}
     ash-turn-model {display:block;text-align:center;color:var(--color-ink-secondary);font-size:12px;
       line-height:1.4;padding:0 12px 4px;overflow-wrap:anywhere}
     ash-turn-model:empty, body:has(.ash-inline-model) ash-turn-model[data-busy="yes"] {display:none}
     .ash-inline-model {color:var(--color-ink-secondary);font-size:12px;line-height:1.4;
       flex:0 1 auto;min-width:0;overflow-wrap:anywhere}
-    @media(max-width:768px){.ash-pill-seg {min-height:34px}a.ash-pill-seg {display:grid;place-items:center}}
-    .ash-allowances { width:100%; border-collapse:collapse; font-size:13px; }
-    .ash-allowances th, .ash-allowances td { padding:10px 6px; border-bottom:1px solid rgba(148,163,184,.22); }
-    .ash-allowances th { text-align:left; }
-    .ash-allowances td, .ash-allowances thead th:not(:first-child) { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
-    .ash-allowances tbody th { overflow-wrap:anywhere; }
-    .ash-allowances .ash-reset { font-size:11px; color:var(--color-ink-secondary,#94a3b8); font-weight:400; line-height:1.35; margin-top:3px; white-space:normal; }
-    .ash-allowances tr.ash-account-off th, .ash-allowances tr.ash-account-off td:not(:last-child) { opacity:0.52; }
-    .ash-off-tag { display:inline-block; margin-left:6px; padding:1px 6px; border-radius:999px; font-size:10px; font-weight:600; background:rgba(248,113,113,.18); color:#fca5a5; vertical-align:middle; }
-    .ash-switch { position:relative; display:inline-flex; align-items:center; cursor:pointer; vertical-align:middle; }
-    .ash-switch input { position:absolute; opacity:0; width:1px; height:1px; }
-    .ash-switch-track { width:36px; height:20px; border-radius:999px; background:rgba(148,163,184,.35); position:relative; transition:background .15s ease; display:inline-block; }
-    .ash-switch-track::after { content:''; position:absolute; top:2px; left:2px; width:16px; height:16px; border-radius:50%; background:#fff; transition:transform .15s ease; box-shadow:0 1px 2px rgba(0,0,0,.35); }
-    .ash-switch input:checked + .ash-switch-track { background:#10b981; }
-    .ash-switch input:checked + .ash-switch-track::after { transform:translateX(16px); }
-    .ash-switch input:focus-visible + .ash-switch-track { outline:2px solid #38bdf8; outline-offset:2px; }
-    .ash-switch input:disabled + .ash-switch-track { opacity:.45; cursor:not-allowed; }
-    .ash-access-status { font-size:12px; color:#94a3b8; margin:0 0 8px; padding:6px 10px; border-radius:8px; background:rgba(148,163,184,.12); }
-    .ash-access-status:empty { display:none; }
-    .ash-access-status.error { color:#fca5a5; background:rgba(248,113,113,.15); }
-    .ash-earned-resets { margin:14px 6px 4px; font-size:12px; line-height:1.5; overflow-wrap:anywhere; }
-    .ash-earned-resets h3 { font-size:13px; margin:0 0 6px; }
-    .ash-earned-resets p { margin:5px 0; }
-    .ash-earned-resets ul { padding-left:20px; margin:4px 0 9px; }
+    @media(max-width:768px),(pointer:coarse){.ash-pill-seg {min-height:44px} html.ash-chat-keyboard #ash-shortcuts {display:none}}
     #ash-backdrop {
       position: fixed;
       inset: 0;
       z-index: 9999;
-      background: rgba(2, 6, 23, 0.45);
-      backdrop-filter: blur(3px);
+      background: rgba(0, 0, 0, 0.4);
       display: none;
       justify-content: flex-end;
     }
     #ash-backdrop.open {
       display: flex;
     }
-    #ash-drawer {
-      width: min(440px, 100vw);
-      height: 100%;
-      background: #0f172a;
-      color: #f1f5f9;
-      border-left: 1px solid rgba(148, 163, 184, 0.18);
-      display: flex;
-      flex-direction: column;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      box-shadow: -8px 0 32px rgba(0, 0, 0, 0.45);
-    }
-    .ash-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 14px 16px;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.14);
-    }
-    .ash-tabs {
-      display: flex;
-      gap: 4px;
-      padding: 8px 12px;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.14);
-      background: rgba(15, 23, 42, 0.6);
-    }
-    .ash-tab {
-      flex: 1;
-      padding: 6px 8px;
-      border-radius: 8px;
-      border: none;
-      background: transparent;
-      color: #94a3b8;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .ash-tab-link {
-      flex: 1;
-      padding: 6px 8px;
-      border-radius: 8px;
-      color: #94a3b8;
-      font-size: 12px;
-      font-weight: 600;
-      text-align: center;
-      text-decoration: none;
-    }
-    .ash-tab-link:hover { color: #e2e8f0; }
-    .ash-tab.active {
-      background: rgba(139, 92, 246, 0.22);
-      color: #e2e8f0;
-    }
-    .ash-body {
-      flex: 1;
-      overflow-y: auto;
-      padding: 14px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-    .ash-card {
-      background: rgba(30, 41, 59, 0.7);
-      border: 1px solid rgba(148, 163, 184, 0.16);
-      border-radius: 12px;
-      padding: 11px 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-    .ash-btn {
-      padding: 6px 11px;
-      border-radius: 8px;
-      border: 1px solid rgba(148, 163, 184, 0.24);
-      background: rgba(51, 65, 85, 0.7);
-      color: #f8fafc;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .ash-btn.primary {
-      background: linear-gradient(135deg, #6366f1, #8b5cf6);
-      border-color: transparent;
-    }
-    .ash-btn:disabled {
-      opacity: 0.55;
-      cursor: default;
-    }
-    .ash-badge {
-      display: inline-block;
-      padding: 2px 7px;
-      border-radius: 999px;
-      font-size: 10.5px;
-      font-weight: 700;
-      background: rgba(148, 163, 184, 0.16);
-      color: #cbd5e1;
-    }
-    .ash-bar-bg {
-      height: 7px;
-      border-radius: 999px;
-      background: rgba(148, 163, 184, 0.16);
-      overflow: hidden;
-    }
-    .ash-bar-fill {
-      height: 100%;
-      border-radius: 999px;
-      background: #10b981;
-      transition: width 0.25s;
-    }
-    .ash-input {
-      width: 100%;
-      box-sizing: border-box;
-      padding: 8px 11px;
-      border-radius: 9px;
-      border: 1px solid rgba(148, 163, 184, 0.24);
-      background: rgba(15, 23, 42, 0.9);
-      color: #f8fafc;
-      font-size: 13px;
-      outline: none;
-    }
-    .ash-input:focus {
-      border-color: #8b5cf6;
-    }
+    #ash-drawer { position: relative; width: min(440px, 100vw); height: 100%; box-shadow: -8px 0 32px rgba(0, 0, 0, 0.3); }
     ${legacyLayout ? `
     /* Wide, colorful, scannable AI response layout (desktop + mobile) */
     :root {
@@ -600,11 +911,6 @@
       }
     }
     ` : ''}
-    @media (max-width: 768px) {
-      .ash-mob-input {
-        font-size: 16px !important;
-      }
-    }
     @media (hover: none) and (pointer: coarse) {
       [data-look="composer"] textarea {
         font-size: 16px !important;
@@ -614,106 +920,6 @@
       height: var(--ash-chat-viewport-height);
       padding-bottom: 0;
     }
-    @keyframes ash-tap-ripple {
-      0% { transform: translate(-50%, -50%) scale(0.35); opacity: 0.95; }
-      100% { transform: translate(-50%, -50%) scale(1.55); opacity: 0; }
-    }
-    .ash-mb-btn {
-      touch-action: manipulation;
-      -webkit-tap-highlight-color: transparent;
-      user-select: none;
-      -webkit-user-select: none;
-    }
-    #ash-chief-status {
-      width: calc(100% - 28px);
-      max-width: 320px;
-      margin: 4px auto 0;
-      padding: 6px 11px;
-      border-radius: 12px;
-      background: rgba(255, 255, 255, 0.04);
-      border: 1px solid rgba(148, 163, 184, 0.14);
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 3px;
-      cursor: pointer;
-      box-sizing: border-box;
-      text-align: center;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      transition: background 0.15s, border-color 0.15s;
-    }
-    #ash-chief-status:hover {
-      background: rgba(255, 255, 255, 0.07);
-    }
-    #ash-chief-status.working {
-      background: rgba(34, 197, 94, 0.09);
-      border-color: rgba(34, 197, 94, 0.28);
-    }
-    #ash-chief-status.waiting {
-      background: rgba(245, 158, 11, 0.09);
-      border-color: rgba(245, 158, 11, 0.28);
-    }
-    #ash-chief-status .ash-cs-top {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-      max-width: 100%;
-      font-size: 11.5px;
-      line-height: 1.3;
-      font-weight: 600;
-      color: #cbd5e1;
-    }
-    #ash-chief-status.working .ash-cs-top {
-      color: #86efac;
-    }
-    #ash-chief-status.waiting .ash-cs-top {
-      color: #fde68a;
-    }
-    #ash-chief-status .ash-cs-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: #64748b;
-      flex-shrink: 0;
-    }
-    #ash-chief-status.working .ash-cs-dot {
-      background: #22c55e;
-      box-shadow: 0 0 7px rgba(34, 197, 94, 0.8);
-      animation: ash-pulse 1.4s ease-in-out infinite;
-    }
-    #ash-chief-status.waiting .ash-cs-dot {
-      background: #f59e0b;
-      box-shadow: 0 0 6px rgba(245, 158, 11, 0.7);
-    }
-    #ash-chief-status.unread .ash-cs-dot {
-      background: #38bdf8;
-      box-shadow: 0 0 6px rgba(56, 189, 248, 0.75);
-    }
-    #ash-chief-status .ash-cs-state {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      min-width: 0;
-    }
-    #ash-chief-status .ash-cs-time {
-      color: #94a3b8;
-      font-weight: 500;
-      font-size: 10.5px;
-      flex-shrink: 0;
-    }
-    #ash-chief-status .ash-cs-preview {
-      width: 100%;
-      font-size: 11.5px;
-      line-height: 1.35;
-      color: #94a3b8;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    #ash-chief-status .ash-cs-preview.warn {
-      color: #fbbf24;
-    }
     #ash-lite-link {
       display: none; position: fixed; z-index: 2147483000; right: 12px;
       bottom: calc(84px + env(safe-area-inset-bottom)); padding: 10px 14px; border-radius: 999px;
@@ -722,7 +928,7 @@
     }
     body:has([data-browser-surface]) #ash-lite-link { display: block; }
     #ash-help {
-      position: fixed; z-index: 2147483000; left: 8px; right: 8px; top: calc(8px + env(safe-area-inset-top)); margin: 0 auto; max-width: 560px;
+      position: fixed; z-index: 2147483000; left: 8px; right: 8px; top: calc(66px + env(safe-area-inset-top)); margin: 0 auto; max-width: 560px;
       display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 14px; border-radius: 12px;
       background: #1d4ed8; color: #fff; font: 500 14px/1.35 system-ui, sans-serif; box-shadow: 0 6px 24px rgba(0,0,0,.3);
     }
@@ -810,415 +1016,34 @@
   pill.id = 'ash-pill';
   pill.setAttribute('aria-label','Hub tools');
   pill.setAttribute('role','navigation');
-  pill.innerHTML = '<button type="button" class="ash-pill-seg" id="ash-btn-hub">Hub</button><a class="ash-pill-seg" href="/lite" title="Chrome on your PC">Browser</a><button type="button" class="ash-pill-seg" id="ash-btn-allowances">Allowances</button><button type="button" class="ash-pill-seg" id="ash-btn-auto">Auto</button>';
+  pill.innerHTML = '<button type="button" class="ash-pill-seg" id="ash-btn-hub">Hub</button><a class="ash-pill-seg" href="/lite" title="Chrome on your PC">Browser</a><button type="button" class="ash-pill-seg" id="ash-btn-allowances">Allowances</button>';
   const shortcuts = document.createElement('div');
   shortcuts.id = 'ash-shortcuts';
   shortcuts.innerHTML = '<a class="ash-pill-seg" href="/lite" title="Chrome on your PC">Browser</a><button type="button" class="ash-pill-seg" id="ash-btn-go" title="Send Go">Go</button><button type="button" class="ash-pill-seg" id="ash-btn-next" title="Ask for the next step">Next</button>';
   function mountControls(){
     const visible = selector => [...document.querySelectorAll(selector)].find(el=>el.getClientRects().length && el.offsetWidth);
     const footer = visible('[data-sidebar-footer]') || visible('[data-sidebar-phone-bar]') || visible('[data-sidebar-rail-footer]') || visible('aside[data-sidebar]');
-    if(footer && pill.parentElement !== footer){ footer.prepend(pill); syncAutoBtn(); }
+    if(footer && pill.parentElement !== footer){ footer.prepend(pill); }
     const composer = findVisibleComposer()?.ta.closest('[data-look="composer"]');
     if(composer && composer.nextElementSibling !== shortcuts) composer.after(shortcuts);
     if(!composer) shortcuts.remove();
   }
   const backdrop = document.createElement('div');
   backdrop.id = 'ash-backdrop';
-  backdrop.innerHTML = `
-    <div id="ash-drawer" onclick="event.stopPropagation()">
-      <div class="ash-head">
-        <div>
-          <div style="font-weight:800; font-size:14px;">⚡ ${hubTitle}</div>
-          <div style="font-size:11px; color:#94a3b8;">OpenMausBot + Antigravity / Codex Bridge</div>
-        </div>
-        <div style="display:flex; gap:6px;">
-          <button id="ash-refresh-btn" class="ash-btn">↻</button>
-          <button id="ash-close-btn" class="ash-btn">✕</button>
-        </div>
-      </div>
-      <div class="ash-tabs">
-        <button class="ash-tab active" data-tab="quotas">📊 Allowances</button>
-        <button class="ash-tab" data-tab="radar">📡 Radar</button>
-        <button class="ash-tab" data-tab="chats">🔍 Chats</button>
-        <button class="ash-tab" data-tab="remote">📱 Remote</button>
-        <a class="ash-tab-link" href="/dashboard" target="_blank" rel="noopener" title="Phone dashboard: what needs you, every bot, every account">🩺 Dashboard</a>
-      </div>
-      <div id="ash-body" class="ash-body"></div>
-    </div>
-  `;
+  backdrop.innerHTML = '<div id="ash-drawer" role="dialog" aria-modal="true" aria-label="Hub"></div>';
   document.body.appendChild(backdrop);
+  const closeHub = () => { backdrop.classList.remove('open'); panel.close(); };
+  const panel = createHubPanel(backdrop.firstChild, { onClose: closeHub, onNow: showNow, openChat });
+  function openHub(tab) { backdrop.classList.add('open'); panel.open(tab); }
+  backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeHub(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.isOpen) closeHub(); });
 
-  let activeTab = 'quotas';
-  let hubState = null;
-  let searchResults = [];
-  let searchQuery = '';
-  let pairInfo = null;
-  let allowancesRefreshing = false;
-  let accountAccessSaving = false;
-  let accountAccessMessage = '';
-  let accountAccessError = false;
-  const resetBalanceUrl = "/C:/Users/msafdari/AppData/Local/AIStudioHub/openmausbot-data/hub-codex-reset-meters.json";
-  let resetBalances = null;
-  let balanceRequest = null;
-  let balanceCheckedAt = 0;
-
-  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-
-  const earnedDateFormatter = new Intl.DateTimeFormat('en-US', {
-    month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric',
-    minute: '2-digit', timeZone: 'America/Toronto', timeZoneName: 'short',
-  });
-
-  function readableEarnedDate(value) {
-    const timestamp = Date.parse(value);
-    return Number.isFinite(timestamp) ? earnedDateFormatter.format(timestamp) : null;
-  }
-
-  function loadEarnedResets(force = false) {
-    if (!resetBalanceUrl.startsWith('/') || balanceRequest || (!force && Date.now() - balanceCheckedAt < 60000)) return;
-    balanceCheckedAt = Date.now();
-    balanceRequest = fetch(resetBalanceUrl, { cache: 'no-store', signal: AbortSignal.timeout(5500) })
-      .then(response => response.ok ? response.json() : null)
-      .then(result => { resetBalances = result; })
-      .catch(() => {})
-      .finally(() => {
-        balanceRequest = null;
-        if (backdrop.classList.contains('open') && activeTab === 'quotas') renderBody();
-      });
-  }
-
-  function renderEarnedResets(accounts) {
-    const data = resetBalances;
-    const recent = Number.isFinite(data?.observedAt) && Math.abs(Date.now() - data.observedAt) < 20 * 60 * 1000;
-    const rows = recent ? accounts.flatMap(account => {
-      const balance = data.accounts?.[account.instanceId];
-      if (!balance) return [];
-      const name = esc(account.displayName || account.instanceId);
-      if (balance.status !== 'reported' || !Number.isSafeInteger(balance.availableCount) || balance.availableCount < 0) {
-        return ['<p><strong>' + name + '</strong> · Balance unavailable</p>'];
-      }
-      const heading = '<p><strong>' + name + '</strong> · ' + balance.availableCount + ' available</p>';
-      const details = Array.isArray(balance.details) ? balance.details : [];
-      const dated = details.map(credit => {
-        const granted = readableEarnedDate(credit.grantedAt);
-        const expires = readableEarnedDate(credit.expiresAt);
-        const parts = [granted && 'Earned ' + esc(granted), expires && 'Expires ' + esc(expires)].filter(Boolean);
-        return parts.length ? '<li>' + parts.join(' · ') + '</li>' : '';
-      }).filter(Boolean);
-      if (dated.length && dated.length < balance.availableCount) dated.push('<li>Dates unavailable for the other resets</li>');
-      if (!dated.length && balance.availableCount > 0) return [heading + '<p>Reset dates unavailable</p>'];
-      return [heading + (dated.length ? '<ul>' + dated.join('') + '</ul>' : '')];
-    }) : [];
-    const status = balanceRequest ? 'Checking reset balances…' : 'Earned reset balances are unavailable.';
-    return '<section class="ash-earned-resets" aria-label="Earned Codex resets"><h3>Earned Codex resets</h3>' +
-      (rows.length ? rows.join('') : '<p>' + status + '</p>') + '</section>';
-  }
-
-  function originPill(origin) {
-    const o = String(origin || '').toLowerCase();
-    if (o === 'antigravity') return '<span class="ash-badge" style="background:rgba(139,92,246,0.22); color:#c4b5fd;">🚀 Antigravity</span>';
-    if (o === 'vscode') return '<span class="ash-badge" style="background:rgba(56,189,248,0.22); color:#7dd3fc;">💻 VS Code</span>';
-    return '<span class="ash-badge" style="background:rgba(16,185,129,0.22); color:#6ee7b7;">⚡ Codex</span>';
-  }
-
-  function switchTab(tabName) {
-    activeTab = tabName;
-    backdrop.querySelectorAll('.ash-tab').forEach((t) => t.classList.toggle('active', t.getAttribute('data-tab') === tabName));
-    renderBody();
-    if (tabName === 'quotas') loadEarnedResets();
-  }
-
-  let routerState = null;
-
-  function syncAutoBtn() {
-    const autoBtn = document.getElementById('ash-btn-auto');
-    if (!autoBtn) return;
-    const on = routerState ? !!routerState.enabled : true;
-    autoBtn.setAttribute('aria-pressed', String(on));
-    autoBtn.textContent = on ? 'Auto on' : 'Auto off';
-    autoBtn.title = on ? 'AI Auto-Router: ON (click to pause)' : 'AI Auto-Router: OFF (click to enable)';
-  }
-
-  async function loadRouterState() {
-    try {
-      const r = await fetch('/api/hub/router');
-      if (r.ok) {
-        routerState = await r.json();
-        syncAutoBtn();
-        if (backdrop.classList.contains('open') && activeTab === 'quotas') renderBody();
-      }
-    } catch {}
-  }
-
-  async function toggleAutoRouter() {
-    const autoBtn = document.getElementById('ash-btn-auto');
-    if (autoBtn) autoBtn.disabled = true;
-    try {
-      const r = await fetch('/api/hub/router/toggle', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: !(routerState ? routerState.enabled : true) })
-      });
-      if (r.ok) {
-        routerState = await r.json();
-        syncAutoBtn();
-        if (backdrop.classList.contains('open') && activeTab === 'quotas') renderBody();
-      }
-    } catch {} finally {
-      if (autoBtn) autoBtn.disabled = false;
-    }
-  }
-
-  async function loadHubState(force = false) {
-    try {
-      if (force) {
-        allowancesRefreshing = true;
-        if (backdrop.classList.contains('open') && activeTab === 'quotas') renderBody();
-      }
-      const res = await fetch('/api/hub/state' + (force ? '?force=1' : ''));
-      if (!res.ok) return;
-      hubState = await res.json();
-      // Also works while the running Hub still has the previous server code loaded.
-      if (activeTab === 'quotas' && hubState.allowances && !hubState.allowances.includesPlanAccounts) {
-        const instances = await fetch('/api/instances', { signal: AbortSignal.timeout(5000) })
-          .then(response => response.ok ? response.json() : null).catch(() => null);
-        const accounts = hubState.allowances.accounts || [];
-        const listed = new Set(accounts.map(account => account.instanceId));
-        for (const instance of instances?.instances || []) {
-          if (instance.snapshot?.chatgptPlan && instance.snapshot.authenticated &&
-              instance.enabled !== false && !listed.has(instance.instanceId)) {
-            accounts.push({ instanceId: instance.instanceId, displayName: instance.displayName });
-          }
-        }
-        hubState.allowances.accounts = accounts;
-      }
-      const dot = document.getElementById('ash-pill-dot');
-      if (dot) {
-        dot.style.display = (hubState?.radar?.stalledTasks?.length || 0) > 0 ? 'inline-block' : 'none';
-      }
-      const allowDot = document.getElementById('ash-allow-dot');
-      if (allowDot) {
-        const warns = hubState?.allowances?.routingAdvice?.conserveWarnings || [];
-        allowDot.style.background = warns.length > 0 ? '#f59e0b' : '#10b981';
-      }
-    } catch {} finally {
-      allowancesRefreshing = false;
-      if (backdrop.classList.contains('open')) renderBody();
-      if (backdrop.classList.contains('open') && activeTab === 'quotas') loadEarnedResets(force);
-    }
-  }
-
-  async function continueInOmb(threadId, btn) {
-    if (!threadId) return;
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = 'Sending...';
-    }
-    try {
-      const res = await fetch('/api/hub/continue-in-omb', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ threadId })
-      });
-      const data = await res.json();
-      if (data.ok) {
-        if (btn) btn.textContent = '✓ Opened in OpenMausBot!';
-        setTimeout(() => {
-          backdrop.classList.remove('open');
-          window.location.reload();
-        }, 700);
-      } else if (btn) {
-        btn.disabled = false;
-        btn.textContent = data.error || 'Error';
-      }
-    } catch {
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = 'Retry';
-      }
-    }
-  }
-
-  function renderBody() {
-    const body = document.getElementById('ash-body');
-    if (!body) return;
-    if (!hubState) {
-      body.innerHTML = '<div style="color:#94a3b8; font-size:13px;">Loading AI Studio Hub bridge...</div>';
-      return;
-    }
-
-    if (activeTab === 'radar') {
-      const stalled = hubState.radar?.stalledTasks || [];
-      if (stalled.length === 0) {
-        body.innerHTML = '<div class="ash-card"><div style="font-size:13px; color:#94a3b8;">✨ No unfinished or stalled tasks detected across Antigravity, Codex, or VS Code.</div></div>';
-        return;
-      }
-      body.innerHTML = stalled.map((item) => `
-        <div class="ash-card">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
-            <div style="display:flex; gap:6px; align-items:center;">${originPill(item.origin)}<span style="font-size:11px; color:#94a3b8;">${item.hoursIdle}h ago</span></div>
-            <span style="font-size:11px; color:#94a3b8;">${esc(item.projectName)}</span>
-          </div>
-          <div style="font-weight:700; font-size:13px;">${esc(item.title)}</div>
-          <div style="font-size:12px; color:#fbbf24;">⚠️ ${esc(item.reason)}</div>
-          <div style="display:flex; gap:6px; margin-top:4px;">
-            <button class="ash-btn primary" data-continue="${esc(item.id)}">↗ Continue in OpenMausBot</button>
-            <button class="ash-btn" data-dismiss="${esc(item.id)}">Dismiss</button>
-          </div>
-        </div>
-      `).join('');
-
-      body.querySelectorAll('[data-continue]').forEach((b) => {
-        b.addEventListener('click', () => continueInOmb(b.getAttribute('data-continue'), b));
-      });
-      body.querySelectorAll('[data-dismiss]').forEach((b) => {
-        b.addEventListener('click', async () => {
-          const tid = b.getAttribute('data-dismiss');
-          await fetch('/api/hub/dismiss-stalled', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ threadId: tid })
-          });
-          await loadHubState(true);
-        });
-      });
-      return;
-    }
-
-    if (activeTab === 'chats') {
-      const items = searchQuery ? searchResults : (hubState.recentNative || []);
-      body.innerHTML = `
-        <input id="ash-search-inp" class="ash-input" type="text" placeholder="Search Antigravity, Codex & VS Code chats..." value="${esc(searchQuery)}" />
-        <div style="font-size:11.5px; color:#94a3b8;">${searchQuery ? `Matches for "${esc(searchQuery)}"` : 'Recent native conversations across all models:'}</div>
-        ${items.length === 0 ? '<div class="ash-card" style="color:#94a3b8; font-size:12.5px;">No matching conversations found.</div>' : items.map((t) => `
-          <div class="ash-card">
-            <div style="display:flex; justify-content:space-between; align-items:center;">
-              ${originPill(t.origin)}
-              <span style="font-size:11px; color:#94a3b8;">${esc(t.projectName)}</span>
-            </div>
-            <div style="font-weight:700; font-size:13px;">${esc(t.title)}</div>
-            ${t.snippet ? `<div style="font-size:11.5px; color:#cbd5e1;">${esc(t.snippet)}</div>` : ''}
-            <button class="ash-btn primary" style="align-self:flex-start;" data-continue="${esc(t.id)}">↗ Continue in OpenMausBot</button>
-          </div>
-        `).join('')}
-      `;
-      const inp = document.getElementById('ash-search-inp');
-      let timer = null;
-      inp?.addEventListener('input', (e) => {
-        searchQuery = e.target.value;
-        clearTimeout(timer);
-        timer = setTimeout(async () => {
-          if (!searchQuery.trim()) {
-            searchResults = [];
-            renderBody();
-            return;
-          }
-          const r = await fetch('/api/hub/search?q=' + encodeURIComponent(searchQuery));
-          const d = await r.json();
-          searchResults = d.matches || [];
-          renderBody();
-          const inp2 = document.getElementById('ash-search-inp');
-          if (inp2) { inp2.focus(); inp2.setSelectionRange(searchQuery.length, searchQuery.length); }
-        }, 220);
-      });
-      body.querySelectorAll('[data-continue]').forEach((b) => {
-        b.addEventListener('click', () => continueInOmb(b.getAttribute('data-continue'), b));
-      });
-      return;
-    }
-
-    if (activeTab === 'quotas') {
-      const allowances = hubState.allowances || {};
-      const disabledAccounts = new Set(allowances.disabledAccounts || []);
-      const isCustomId = (id) => /-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id || ''));
-      const seenIds = new Set();
-      const extraDisconnected = (allowances.disconnected || []).filter((a) =>
-        Boolean(a.email) || (a.assignedBots && a.assignedBots.length > 0) || isCustomId(a.instanceId) || disabledAccounts.has(a.instanceId)
-      );
-      const accounts = [...(allowances.accounts || []), ...(allowances.unmetered || []), ...extraDisconnected].filter((a) => {
-        if (!a?.instanceId || seenIds.has(a.instanceId)) return false;
-        seenIds.add(a.instanceId);
-        return true;
-      });
-      window.__ashLastQuota = window.__ashLastQuota || {};
-      const cellFor = (ck, w) => {
-        const cache = window.__ashLastQuota;
-        let stale = false;
-        if (Number.isFinite(w?.remainingPercent)) cache[ck] = { w, at: Date.now() };
-        else if (cache[ck] && (!cache[ck].w.resetsAt || Date.parse(cache[ck].w.resetsAt) > Date.now())) { w = cache[ck].w; stale = true; }
-        if (!Number.isFinite(w?.remainingPercent)) return '<span aria-label="Not reported">\u2014</span>';
-        const pct = Math.round(w.remainingPercent * 10) / 10 + '%' + (stale ? '*' : '');
-        const reset = w.resetsAtEastern
-          ? '<div class="ash-reset">Resets ' + esc(w.resetsAtEastern) + '</div>'
-          : '';
-        return pct + reset;
-      };
-      const cell = (account, key) => cellFor(account.instanceId + ':' + key, account[key]);
-      const label = (name, email) => esc(name) + (email && /@/.test(email) ? '<div class="ash-reset">' + esc(email) + '</div>' : '');
-      const rows = accounts.map(account => {
-        const name = account.displayName || account.instanceId;
-        const isAgy = account.driver === 'antigravity' || /^antigravity/.test(String(account.instanceId || ''));
-        const isOff = disabledAccounts.has(account.instanceId);
-        const offBadge = isOff ? '<span class="ash-off-tag">Off for Hub</span>' : '';
-        let html = '<tr' + (isOff ? ' class="ash-account-off"' : '') + '><th scope="row">' + label(isAgy ? name + ' \u00b7 Gemini' : name, account.email) + offBadge +
-          '</th><td>' + cell(account, 'fiveHour') + '</td><td>' + cell(account, 'weekly') +
-          '</td><td><label class="ash-switch" title="' + (isOff ? 'Turn Hub access on' : 'Turn Hub access off (keeps account signed in)') + '">' +
-          '<input type="checkbox" data-hub-account="' + esc(account.instanceId) +
-          '" aria-label="Allow Hub to use ' + esc(name) + '"' +
-          (isOff ? '' : ' checked') +
-          (accountAccessSaving || !Array.isArray(allowances.disabledAccounts) ? ' disabled' : '') +
-          '><span class="ash-switch-track"></span></label></td></tr>';
-        // Antigravity reports Claude & GPT as a separate pool from Gemini; show it so the account is not read as fully used up.
-        for (const pool of Array.isArray(account.models) ? account.models : []) {
-          const wins = Array.isArray(pool.windows) ? pool.windows : [];
-          if (!wins.length) continue;
-          const five = wins.find(w => /5-hour|pool/i.test(String(w.label || '')));
-          const week = wins.find(w => /weekly/i.test(String(w.label || '')));
-          const key = account.instanceId + ':pool:' + pool.name;
-          html += '<tr' + (isOff ? ' class="ash-account-off"' : '') + '><th scope="row" style="padding-left:18px; font-weight:500;">' + esc(name + ' \u00b7 ' + pool.name) +
-            '</th><td>' + cellFor(key + ':5h', five) + '</td><td>' + cellFor(key + ':wk', week) + '</td><td></td></tr>';
-        }
-        return html;
-      });
-      body.innerHTML = '<div role="status" class="ash-access-status' + (accountAccessError ? ' error' : '') + '">' + esc(accountAccessMessage) + '</div>' +
-        (accounts.length ? '<table class="ash-allowances" aria-label="Allowance remaining">' +
-        '<thead><tr><th scope="col">Account</th><th scope="col">5-hour left</th><th scope="col">Weekly left</th><th scope="col">Allow Hub</th></tr></thead><tbody>' +
-        rows.join('') +
-        '</tbody></table>' + renderEarnedResets(accounts) : '<p>No allowances available.</p>');
-      return;
-    }
-
-    if (activeTab === 'remote') {
-      const tun = hubState.tunnel || {};
-      body.innerHTML = `
-        <div class="ash-card">
-          <div style="font-weight:700; font-size:13px;">🌟 Permanent Gateway</div>
-          <div style="font-size:12px; color:#38bdf8; word-break:break-all;">${esc(tun.gatewayUrl || 'https://ai-studio-hub.mojtaba-safdari-mm.workers.dev')}</div>
-          <div style="font-size:11.5px; color:#94a3b8;">Tunnel status: <b>${esc(tun.status || 'starting')}</b> ${tun.url ? `(${esc(tun.url)})` : ''}</div>
-        </div>
-        <div class="ash-card">
-          <div style="font-weight:700; font-size:13px;">📱 Pair Phone or Browser</div>
-          <div style="font-size:12px; color:#cbd5e1;">Generate a single-use pairing link to sign in to OpenMausBot from your phone via the Permanent Gateway:</div>
-          <button id="ash-pair-btn" class="ash-btn primary">Generate 1-Tap Pairing Link</button>
-          ${pairInfo ? `<div style="margin-top:8px; padding:10px; border-radius:8px; background:rgba(15,23,42,0.85); font-size:12px; border:1px solid rgba(56,189,248,0.3);">
-            ${pairInfo.code ? `<div style="margin-bottom:6px;"><span style="color:#94a3b8; font-size:11px; text-transform:uppercase; letter-spacing:0.05em;">Pairing Code (24h):</span> <code style="font-size:16px; font-weight:800; color:#38bdf8; background:rgba(56,189,248,0.15); padding:2px 8px; border-radius:4px; letter-spacing:0.1em;">${esc(pairInfo.code)}</code></div>` : ''}
-            ${pairInfo.link ? `<div style="word-break:break-all;"><span style="color:#94a3b8; font-size:11px;">1-Tap Link:</span> <a href="${esc(pairInfo.link)}" target="_blank" style="color:#38bdf8; text-decoration:underline;">${esc(pairInfo.link)}</a></div>` : esc(pairInfo.raw || pairInfo.error)}
-          </div>` : ''}
-        </div>
-      `;
-      document.getElementById('ash-pair-btn')?.addEventListener('click', async (e) => {
-        const b = e.currentTarget;
-        b.disabled = true;
-        b.textContent = 'Generating...';
-        try {
-          const r = await fetch('/api/hub/pair-link', { method: 'POST' });
-          pairInfo = await r.json();
-        } catch (err) {
-          pairInfo = { error: err.message };
-        }
-        renderBody();
-      });
-    }
+  // Go to a chat. Its row in the bot list switches at once; only a bot's other chats need a page load.
+  function openChat(botId, threadId, current) {
+    const row = current && document.querySelector(`[data-sidebar-bot-row="${CSS.escape(botId || '')}"]`);
+    if (!row) { location.assign(chatUrl(botId, threadId)); return; }
+    closeHub();
+    row.click();
   }
 
   let promptSending = false;
@@ -1346,13 +1171,6 @@
   }
 
   function handleHubAction(e) {
-    const autoBtn = e.target?.closest?.('#ash-btn-auto');
-    if (autoBtn) {
-      e.preventDefault();
-      e.stopPropagation();
-      toggleAutoRouter();
-      return;
-    }
     const nextBtn = e.target?.closest?.('#ash-btn-next');
     if (nextBtn) {
       e.preventDefault();
@@ -1367,74 +1185,15 @@
       triggerQuickGo(goBtn);
       return;
     }
-    const clickedAllowances = !!e.target?.closest?.('#ash-btn-allowances');
-    if (clickedAllowances) {
-      switchTab('quotas');
-    } else if (e.target?.closest?.('#ash-btn-hub')) {
-      switchTab(activeTab || 'quotas');
-    }
-    backdrop.classList.add('open');
-    loadHubState(true);
+    if (e.target?.closest?.('#ash-btn-allowances')) openHub('allowances');
+    else if (e.target?.closest?.('#ash-btn-hub')) openHub('now');
   }
-  backdrop.addEventListener('change', async event => {
-    const input = event.target.closest('input[data-hub-account]');
-    if (!input || accountAccessSaving) return;
-    const instanceId = input.dataset.hubAccount;
-    const allowed = input.checked;
-    accountAccessSaving = true;
-    accountAccessError = false;
-    accountAccessMessage = 'Saving account access\u2026';
-    renderBody();
-    try {
-      const response = await fetch('/api/hub/account-access', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ instanceId, allowed }),
-        signal: AbortSignal.timeout(12000)
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || 'Could not save account access.');
-      if (hubState?.allowances) {
-        if (Array.isArray(result.disabledAccounts)) {
-          hubState.allowances.disabledAccounts = result.disabledAccounts;
-        } else {
-          const disabled = new Set(hubState.allowances.disabledAccounts || []);
-          if (allowed) disabled.delete(instanceId);
-          else disabled.add(instanceId);
-          hubState.allowances.disabledAccounts = [...disabled];
-        }
-      }
-      accountAccessError = false;
-      accountAccessMessage = allowed
-        ? 'Hub access turned on for this account.'
-        : 'Hub access turned off for new runs (account stays signed in).';
-      loadRouterState();
-    } catch (error) {
-      accountAccessError = true;
-      accountAccessMessage = error.message;
-    } finally {
-      accountAccessSaving = false;
-      if (activeTab === 'quotas') renderBody();
-    }
-  });
   pill.addEventListener('click',handleHubAction);
   shortcuts.addEventListener('click',handleHubAction);
-  backdrop.addEventListener('click', () => backdrop.classList.remove('open'));
-  document.getElementById('ash-close-btn')?.addEventListener('click', () => backdrop.classList.remove('open'));
-  document.getElementById('ash-refresh-btn')?.addEventListener('click', () => loadHubState(true));
-  backdrop.querySelectorAll('.ash-tab').forEach((tabBtn) => {
-    tabBtn.addEventListener('click', () => {
-      switchTab(tabBtn.getAttribute('data-tab'));
-    });
-  });
 
-  setTimeout(() => { loadHubState(false); loadRouterState(); }, 1500);
-  setInterval(() => { loadHubState(false); loadRouterState(); }, 60000);
   let botsCache = [];
   let lastBotsFetchAt = 0;
   let botsFetchInFlight = null;
-  let wasRunning = false;
-  let lastRunNoteHtml = '';
   let liveBotTimer = null;
 
   async function refreshBotsCache(force = false, maxAgeMs = 8000) {
@@ -1512,7 +1271,6 @@
   }
 
   async function updateRunningModelNote(){
-    mountControls();
     const modelNotes = document.querySelectorAll('ash-turn-model');
     if (!modelNotes.length) document.querySelector('.ash-inline-model')?.remove();
     for(const el of modelNotes){
@@ -1550,8 +1308,7 @@
       if (anchor.nextElementSibling !== note) anchor.after(note);
     }
   }
-  const watchHeader=new MutationObserver(()=>updateRunningModelNote());
-  watchHeader.observe(document.body,{attributes:true,subtree:true,attributeFilter:['data-thread','data-turn','data-busy','data-running']});
+  if (legacyLayout) new MutationObserver(()=>updateRunningModelNote()).observe(document.body,{attributes:true,subtree:true,attributeFilter:['data-thread','data-turn','data-busy','data-running']});
   // Swipe left or right on a bot answer to quote it into the message box as a reply.
   function quoteBotAnswerIntoComposer(msgEl) {
     const found = findVisibleComposer();
@@ -1575,6 +1332,10 @@
       const msg = e.target?.closest?.('[data-look="message-bot"]');
       if (!msg || e.touches.length !== 1) { start = null; return; }
       const t = e.touches[0];
+      // Swiping back from the screen edge, or sideways through a wide table or code, is not a reply.
+      let wide = t.clientX < 28 || t.clientX > window.innerWidth - 28;
+      for (let el = e.target; el && el !== msg && !wide; el = el.parentElement) wide = el.scrollWidth > el.clientWidth + 4 && /auto|scroll/.test(getComputedStyle(el).overflowX);
+      if (wide) { start = null; return; }
       start = { msg, x: t.clientX, y: t.clientY, time: Date.now() };
     }, { passive: true });
     document.addEventListener('touchmove', (e) => {
@@ -1596,172 +1357,53 @@
     }, { passive: true });
   }
 
-  function formatShortTime(ts) {
-    const n = Number(ts);
-    if (!Number.isFinite(n) || n <= 0) return '';
-    try {
-      const dt = new Date(n);
-      const now = new Date();
-      if (
-        dt.getFullYear() === now.getFullYear() &&
-        dt.getMonth() === now.getMonth() &&
-        dt.getDate() === now.getDate()
-      ) {
-        return dt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-      }
-      return dt.toLocaleDateString([], { month: 'short', day: 'numeric' });
-    } catch {
-      return '';
-    }
+  // One line under the main bot (and a number on Hub and on the back arrow) for all bots together.
+  const summary = document.createElement('button');
+  summary.type = 'button';
+  summary.id = 'ash-summary';
+  summary.textContent = 'Checking your bots…';
+  summary.addEventListener('click', (e) => { e.stopPropagation(); openHub('now'); });
+  function showNow(d, error) {
+    const needs = error ? 0 : d.needsYou.length;
+    const html = error ? "Can't reach your PC" : [
+      needs && `<b>${needs === 1 ? '1 thing needs you' : `${needs} things need you`}</b>`,
+      d.working.length && `${d.working.length} working`,
+      d.finished.length && `${d.finished.length} finished`,
+      d.unfinished.length && `${d.unfinished.length} left unfinished`
+    ].filter(Boolean).join(' · ') || 'Nothing needs you';
+    if (summary.innerHTML !== html) summary.innerHTML = html;
+    summary.classList.toggle('needs', needs > 0);
+    if (needs) document.documentElement.style.setProperty('--ash-needs', `"${needs > 9 ? '9+' : needs}"`);
+    document.documentElement.toggleAttribute('data-ash-needs', needs > 0);
+  }
+  function mountSummary() {
+    const hero = document.querySelector('button[data-sidebar-hero]')?.parentElement;
+    if (hero && summary.parentElement !== hero) hero.appendChild(summary);
+  }
+  let nowAt = 0;
+  function refreshNow(gap = 0) {
+    if (document.hidden || Date.now() - nowAt < gap) return;
+    nowAt = Date.now();
+    panel.refreshNow();
   }
 
-  function cleanPreviewText(raw) {
-    const s = String(raw || '')
-      .replace(/```[\s\S]*?```/g, ' [code] ')
-      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-      .replace(/^\s{0,3}[#>]+\s*/gm, ' ')
-      .replace(/(\*\*|__|~~|[`*])/g, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    return s.length > 140 ? s.slice(0, 139) + '…' : s;
-  }
-
-  function summarizeChiefBot(bot) {
-    const msgs = Array.isArray(bot?.messages) ? bot.messages : [];
-    const tasks = Array.isArray(bot?.tasks) ? bot.tasks : [];
-    const activeTasks = tasks.filter((t) => t && (t.busy || t.activity === 'working'));
-    const working = !!(bot?.busy || bot?.activity === 'working' || activeTasks.length > 0);
-    const waiting = !working && !!bot?.waitingForTeammates;
-    const unread = !working && !waiting && !!bot?.unread;
-
-    let lastReply = null;
-    for (let i = msgs.length - 1; i >= 0; i--) {
-      const m = msgs[i];
-      if (!m || m.role !== 'bot') continue;
-      if (m.kind === 'text' && typeof m.text === 'string' && m.text.trim()) {
-        lastReply = m;
-        break;
-      }
-    }
-
-    let activeStep = '';
-    let activeAt = 0;
-    if (working) {
-      for (let i = msgs.length - 1; i >= 0; i--) {
-        const m = msgs[i];
-        if (!m) continue;
-        if (m.role === 'user') break;
-        if (m.kind === 'activity' && m.tool) {
-          const spoken = String(m.tool.spoken || '').trim();
-          const label = spoken
-            ? spoken.charAt(0).toUpperCase() + spoken.slice(1)
-            : (m.tool.name ? `Running ${m.tool.name}` : 'Working…');
-          activeStep = label;
-          activeAt = m.at || 0;
-          if (m.tool.ok === undefined) break;
-        }
-      }
-      if (!activeStep && activeTasks.length > 0) {
-        const tTitle = String(activeTasks[0].title || '').trim();
-        activeStep = tTitle ? `Working · ${tTitle}` : 'Working…';
-        activeAt = activeTasks[0].updatedAt || 0;
-      }
-      if (!activeStep) activeStep = 'Working…';
-    }
-
-    const lastMsgAt = (msgs.length > 0 ? msgs[msgs.length - 1]?.at : 0) || 0;
-    const ts = activeAt || lastReply?.at || lastMsgAt || 0;
-    const preview = lastReply ? cleanPreviewText(lastReply.text) : '';
-    const isWarn = /^⚠|quota reached|error:/i.test(preview);
-    const statusText = working
-      ? activeStep
-      : waiting
-        ? 'Waiting on teammate'
-        : unread
-          ? 'New reply'
-          : 'Idle';
-
-    return {
-      working,
-      waiting,
-      unread,
-      statusText,
-      timeLabel: formatShortTime(ts),
-      preview,
-      isWarn
-    };
-  }
-
-  async function updateChiefStatusCard(forceRefresh = false) {
-    const heroBtn = document.querySelector('button[data-sidebar-hero]');
-    if (!heroBtn || heroBtn.offsetParent === null || !heroBtn.parentElement) return;
-    const heroRect = heroBtn.getBoundingClientRect();
-    if (heroRect.width <= 0 || heroRect.height <= 0) return;
-
-    const heroId = heroBtn.getAttribute('data-sidebar-hero') || '';
-    const cachedChief = botsCache.find((b) => b && (b.id === heroId || b.chiefOfStaff));
-    const maxAgeMs = cachedChief?.busy ? 2500 : 8000;
-    await refreshBotsCache(forceRefresh || botsCache.length === 0, maxAgeMs);
-
-    const bot = botsCache.find((b) => b && (b.id === heroId || b.chiefOfStaff));
-    if (!bot) return;
-
-    const info = summarizeChiefBot(bot);
-    let card = heroBtn.parentElement.querySelector('#ash-chief-status');
-    if (!card) {
-      card = document.createElement('div');
-      card.id = 'ash-chief-status';
-      card.setAttribute('role', 'button');
-      card.setAttribute('tabindex', '0');
-      card.setAttribute('aria-label', `${bot.name || 'Chief of Staff'} status`);
-      card.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const btn = document.querySelector(`button[data-sidebar-hero="${heroId}"]`) || heroBtn;
-        btn?.click?.();
-      });
-      card.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          const btn = document.querySelector(`button[data-sidebar-hero="${heroId}"]`) || heroBtn;
-          btn?.click?.();
-        }
-      });
-      heroBtn.parentElement.appendChild(card);
-    }
-
-    const modeCls = info.working ? 'working' : info.waiting ? 'waiting' : info.unread ? 'unread' : '';
-    const html = `
-      <div class="ash-cs-top">
-        <span class="ash-cs-dot"></span>
-        <span class="ash-cs-state">${esc(info.statusText)}</span>
-        ${info.timeLabel ? `<span class="ash-cs-time">· ${esc(info.timeLabel)}</span>` : ''}
-      </div>
-      ${info.preview ? `<div class="ash-cs-preview${info.isWarn ? ' warn' : ''}">${esc(info.preview)}</div>` : ''}
-    `;
-
-    const key = `${modeCls}|${html}`;
-    if (card.dataset.ashKey !== key) {
-      card.dataset.ashKey = key;
-      card.className = modeCls;
-      card.innerHTML = html;
-      card.title = info.preview ? `${info.statusText} — ${info.preview}` : info.statusText;
-    }
-  }
-
-  onLiveBotEvent = (force) => {
-    if (liveBotTimer) clearTimeout(liveBotTimer);
-    liveBotTimer = setTimeout(() => {
-      liveBotTimer = null;
-      updateRunningModelNote(!!force);
-      updateChiefStatusCard(!!force);
-    }, 250);
+  // While bots are busy events never stop, so refresh at a calm pace, but always once after the last one.
+  onLiveBotEvent = () => {
+    if (legacyLayout) updateRunningModelNote();
+    liveBotTimer ||= setTimeout(() => { liveBotTimer = null; refreshNow(); }, Math.max(1200, nowAt + (panel.isOpen ? 4000 : 12000) - Date.now()));
   };
 
   installSwipeReply();
-  setTimeout(() => { updateRunningModelNote(true); updateChiefStatusCard(true); }, 250);
-  setInterval(() => { updateRunningModelNote(false); updateChiefStatusCard(false); }, 900);
+  const tick = () => {
+    if (document.hidden) return;
+    mountControls();
+    mountSummary();
+    refreshNow(45000);
+    if (legacyLayout) updateRunningModelNote();
+  };
+  setTimeout(tick, 250);
+  setInterval(tick, 1000);
+  document.addEventListener('visibilitychange', () => refreshNow(3000));
   }
 
   if (document.body) {
