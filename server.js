@@ -41,6 +41,7 @@ import { createLiteBrowser } from './lite-browser.mjs';
 import { createChromeKeeper } from './chrome-keeper.mjs';
 import { createBrowserHelp } from './browser-help.mjs';
 import { rememberFinishRule, withFinishRule } from './hub-bot-rules.mjs';
+import { createLooseEnds } from './loose-ends.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -694,6 +695,11 @@ function botsUseThisChrome() {
 const browserHelp = createBrowserHelp({
   ombPort: OMB_PORT, dataDir: OMB_DATA_DIR, getToken: getMasterToken, liteBrowser, sendToBot: retryBotThread
 });
+const looseEnds = createLooseEnds({
+  ombPort: OMB_PORT, dataDir: OMB_DATA_DIR, file: path.join(DATA_DIR, 'loose-ends.json'), getToken: getMasterToken, gatewayUrl: GATEWAY_URL, sendToBot: retryBotThread,
+  attention: { list: getAttention, ack: (keys) => acknowledgeAttention(keys), told: (keys) => acknowledgeAttention(keys, 'notifiedAt') },
+  reminders: { load: () => loadMuseState().reminders, save: (reminders) => saveMuseState({ reminders }) }
+});
 const MOBILE_SAFARI_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1';
 let mobileEmulSession = { active: false, width: 390, height: 780, targetId: null, timer: null, conn: null };
 let scrollCdpPool = { targetId: null, wsUrl: null, conn: null, idleTimer: null };
@@ -1104,7 +1110,7 @@ function sendJson(res, status, data) {
 const server = http.createServer(async (req, res) => {
   const urlObj = new URL(req.url, `http://127.0.0.1:${HUB_PORT}`);
   const pathname = urlObj.pathname;
-  if (pathname.startsWith('/api/') && pathname !== '/api/hub/events-poll' && pathname !== '/api/hub/browser-help' && pathname !== '/api/hub/browser-scroll') {
+  if (pathname.startsWith('/api/') && pathname !== '/api/hub/events-poll' && pathname !== '/api/hub/browser-help' && pathname !== '/api/hub/browser-scroll' && pathname !== '/api/hub/loose-ends/outbox') {
     console.log(`[REQ] ${req.method} ${pathname}`);
   }
 
@@ -1320,6 +1326,25 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 404, { ok: false, error: 'Unknown step' });
       } catch (e) {
         return sendJson(res, e.status || 502, { ok: false, error: e.message || 'Browser help error' });
+      }
+    }
+
+    // Unfinished chats, failures and reminders, for Telegram and the Hub's own pages. See loose-ends.mjs.
+    if (pathname === '/api/hub/loose-ends' || pathname.startsWith('/api/hub/loose-ends/')) {
+      try {
+        const step = pathname.slice('/api/hub/loose-ends/'.length);
+        if (!step && req.method === 'GET') return sendJson(res, 200, await looseEnds.list());
+        if (step === 'outbox' && req.method === 'GET') return sendJson(res, 200, { ok: true, messages: await looseEnds.outbox() });
+        if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'Method not allowed' });
+        // JSON only: another website open in this PC's browser can't send that here without asking first.
+        if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) return sendJson(res, 415, { ok: false, error: 'Send JSON' });
+        const raw = await readBody(req);
+        if (raw.length > 16384) return sendJson(res, 413, { ok: false, error: 'Payload too large' });
+        let body;
+        try { body = JSON.parse(raw.toString('utf8') || '{}'); } catch { return sendJson(res, 400, { ok: false, error: 'Invalid JSON body' }); }
+        return sendJson(res, 200, await looseEnds.act(step, body));
+      } catch (e) {
+        return sendJson(res, e.status || 502, { ok: false, error: e.message || 'Unfinished work error' });
       }
     }
 
@@ -1750,7 +1775,8 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, getAttention({
         unnotified: urlObj.searchParams.get('unnotified') === '1',
         markNotified: urlObj.searchParams.get('mark') === '1',
-        includeAcked: urlObj.searchParams.get('all') === '1'
+        includeAcked: urlObj.searchParams.get('all') === '1',
+        viaTelegram: looseEnds.telegramOn()
       }));
     }
     if (pathname === '/api/hub/attention/ack' && req.method === 'POST') {

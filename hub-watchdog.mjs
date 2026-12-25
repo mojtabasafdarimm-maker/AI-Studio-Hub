@@ -11,7 +11,8 @@ import { disabledHubAccounts } from './openmausbot/dist-server/hub-account-polic
 //      Codex again as soon as Codex drops below that, and goes home when its own account recovers.
 //   2. Attention feed: collects things that need Moji (questions waiting on him, stuck or failed hand-offs,
 //      failed runs, failed routines, quota moves, empty accounts) with stable keys so each item is
-//      reported once. khadang's existing alert routine reads it through the hub_attention MCP tool.
+//      reported once. Failures and questions stay until they are answered or dismissed. loose-ends.mjs
+//      sends them to Telegram; without Telegram, khadang's alert routine reads them (hub_attention).
 //   3. Dashboard data for /dashboard (phone-friendly bot cards).
 import fs from 'node:fs';
 import path from 'node:path';
@@ -109,6 +110,13 @@ const authHeaders = () => {
   const t = ctx.getToken();
   return { 'Content-Type': 'application/json', ...(t ? { Authorization: `Bearer ${t}` } : {}) };
 };
+
+/** A run takes a while; keep what the person dismissed, or was told, in the meantime. */
+function keepMarks(state) {
+  for (const [k, now] of Object.entries(loadState().items)) {
+    for (const mark of ['ackedAt', 'notifiedAt']) if (now[mark] && state.items[k]) state.items[k][mark] = now[mark];
+  }
+}
 
 async function getJson(url, ms = 30000) {
   const res = await fetch(url, { headers: authHeaders(), signal: AbortSignal.timeout(ms) });
@@ -291,6 +299,8 @@ async function quotaGuard(state, cfg, bots, allowances, policy) {
 }
 
 // ---------- attention feed ----------
+const LOOK_BACK_MS = 3 * 24 * 3600e3; // long enough for a PC that was off over a weekend
+
 function upsertItem(state, key, item) {
   const now = Date.now();
   const prev = state.items[key];
@@ -306,23 +316,28 @@ function collectFromRuntime(state, cfg, botNames) {
   if (!db) return;
   try {
     const now = Date.now();
-    const stuck = db.prepare("select id, assignee_bot_id b, assignee_thread_id t, created_at c, json from assignments where status='running' and created_at < ?").all(now - cfg.stuckHours * 3600e3);
+    const stuck = db.prepare("select id, assignee_bot_id b, assignee_thread_id t, status s, created_at c, json from assignments where status in ('running', 'waiting', 'queued') and created_at < ?").all(now - cfg.stuckHours * 3600e3);
     for (const r of stuck) {
-      let quote = '';
-      try { quote = JSON.parse(r.json)?.origin?.quote || ''; } catch {}
-      const hrs = Math.round((now - r.c) / 3600e3);
+      let job = {};
+      try { job = JSON.parse(r.json) || {}; } catch {}
+      const quote = job.origin?.quote || '';
+      // A job can wait its turn for hours, so count from when this run started. One that is only
+      // waiting is normal for a while; after a day it is forgotten.
+      const since = r.s === 'running' ? job.startedAt || r.c : job.lastActivityAt || r.c;
+      if (now - since < (r.s === 'running' ? cfg.stuckHours : 24) * 3600e3) continue;
+      const hrs = Math.round((now - since) / 3600e3);
       upsertItem(state, `stuck:${r.id}`, {
-        kind: 'stuck', severity: 'normal', botId: r.b, threadId: r.t,
-        title: `${botNames.get(r.b) || 'A bot'} has been working for ${hrs}h without finishing`,
+        kind: 'stuck', severity: 'normal', botId: r.b, threadId: r.t, at: since,
+        title: `${botNames.get(r.b) || 'A bot'} has been ${r.s === 'running' ? 'working' : 'waiting'} for ${hrs}h without finishing`,
         detail: quote ? `Task: "${String(quote).slice(0, 140)}"` : 'A hand-off is still marked running.'
       });
     }
-    const failed = db.prepare("select id, assignee_bot_id b, assignee_thread_id t, finished_at f, json from assignments where status='failed' and coalesce(finished_at, created_at) > ?").all(now - 24 * 3600e3);
+    const failed = db.prepare("select id, assignee_bot_id b, assignee_thread_id t, created_at c, finished_at f, json from assignments where status='failed' and coalesce(finished_at, created_at) > ?").all(now - LOOK_BACK_MS);
     for (const r of failed) {
       let quote = '';
       try { quote = JSON.parse(r.json)?.origin?.quote || ''; } catch {}
       upsertItem(state, `failed:${r.id}`, {
-        kind: 'failed', severity: 'normal', botId: r.b, threadId: r.t,
+        kind: 'failed', severity: 'normal', botId: r.b, threadId: r.t, at: r.f || r.c,
         title: `${botNames.get(r.b) || 'A bot'} failed a task`,
         detail: quote ? `Task: "${String(quote).slice(0, 140)}"` : 'A hand-off ended as failed.'
       });
@@ -330,16 +345,20 @@ function collectFromRuntime(state, cfg, botNames) {
   } catch {} finally { try { db.close(); } catch {} }
 }
 
-function collectIncidents(state) {
+function collectIncidents(state, bots) {
   const db = openDb(path.join(OMB_DATA_DIR, 'messages.db'));
   if (!db) return;
   try {
-    const rows = db.prepare("select id, thread_id, at, text from messages where at > ? and text like '[From OpenMausBot · incident report%' order by at desc limit 20").all(Date.now() - 24 * 3600e3);
+    const rows = db.prepare("select id, thread_id, at, text from messages where at > ? and text like '[From OpenMausBot · incident report%' order by at desc limit 50").all(Date.now() - LOOK_BACK_MS);
     for (const r of rows) {
       const body = String(r.text || '').split('\n').slice(1).join(' ').replace(/\s+/g, ' ').trim();
       const m = body.match(/^(.+?)'s run in its thread #(.+?) failed: "(.{0,220})/);
+      // The report goes to another chat than the one that failed. Point at the one that failed.
+      const at = body.match(/bot_id "([^"]+)" and thread_id "([^"]+)"/);
+      const chats = bots.flatMap((b) => (b.tasks || []).filter((t) => (at ? t.threadId === at[2] : m && b.name === m[1] && t.title === m[2])).map((t) => ({ botId: b.id, threadId: t.threadId })));
       upsertItem(state, `incident:${r.id}`, {
-        kind: 'run-failed', severity: /usage limit|quota/i.test(body) ? 'normal' : 'urgent', threadId: r.thread_id,
+        kind: 'run-failed', severity: /usage limit|quota/i.test(body) ? 'normal' : 'urgent', at: r.at,
+        ...(chats.length === 1 ? chats[0] : { threadId: r.thread_id }),
         title: m ? `${m[1]}'s run failed (#${m[2].slice(0, 60)})` : 'A bot run failed',
         detail: m ? m[3].replace(/"$/, '') : body.slice(0, 220)
       });
@@ -362,21 +381,47 @@ function collectRoutineFailures(state) {
       routines = Array.isArray(r) ? r : r.routines || [];
     } catch {}
     const names = new Map(routines.map((r) => [r.id, r]));
-    const since = Date.now() - 24 * 3600e3;
-    for (const line of buf.toString('utf8').split('\n')) {
-      let o;
-      try { o = JSON.parse(line)?.o; } catch { continue; }
-      if (!o || !['failed', 'missed'].includes(o.state)) continue;
+    const since = Date.now() - LOOK_BACK_MS;
+    const worked = new Map(); // routine -> its latest run that went well
+    const runs = buf.toString('utf8').split('\n').map((line) => { try { return JSON.parse(line)?.o; } catch { return null; } }).filter(Boolean);
+    for (const o of runs) if (o.state === 'ran') worked.set(o.routineId, Math.max(worked.get(o.routineId) || 0, o.dueAt || 0));
+    for (const o of runs) {
+      if (!['failed', 'missed'].includes(o.state) || o.dueAt < worked.get(o.routineId)) continue;
       const at = o.endedAt || o.dueAt || 0;
       if (at < since) continue;
       const rt = names.get(o.routineId);
       upsertItem(state, `routine:${o.routineId}:${o.dueAt}:${o.state}`, {
-        kind: 'routine-' + o.state, severity: 'normal', botId: rt?.botId,
+        kind: 'routine-' + o.state, severity: 'normal', botId: rt?.botId, at,
         title: `Routine "${rt?.name || o.routineId}" ${o.state === 'failed' ? 'failed' : 'was missed'}`,
         detail: `Scheduled for ${new Date(o.dueAt).toLocaleString('en-US', { timeZone: 'America/New_York' })} ET.`
       });
     }
+    for (const it of Object.values(state.items)) {
+      const [type, id, dueAt] = it.key.split(':');
+      if (type === 'routine' && Number(dueAt) < worked.get(id)) it.settledAt ||= Date.now();
+    }
   } catch {}
+}
+
+/** Failures stay until the person writes in that chat, or the same chat does a later job well. */
+function settleFailures(state) {
+  const items = Object.values(state.items).filter((i) => /^(failed|incident):/.test(i.key) && i.threadId && !i.settledAt);
+  if (!items.length) return;
+  const msgs = openDb(path.join(OMB_DATA_DIR, 'messages.db'));
+  const rt = openDb(path.join(OMB_DATA_DIR, 'runtime.db'));
+  try {
+    const wrote = msgs?.prepare("select 1 from messages where thread_id = ? and at > ? and role = 'user' and json_extract(json, '$.sendId') is not null limit 1");
+    const wentWell = msgs?.prepare("select 1 from messages where thread_id = ? and at > ? and role = 'bot' and json_extract(json, '$.turnSucceeded') = 1 limit 1");
+    const didJob = rt?.prepare("select 1 from assignments where assignee_thread_id = ? and status = 'completed' and finished_at > ? limit 1");
+    for (const i of items) {
+      const at = i.at || i.firstSeen;
+      const later = i.key.startsWith('failed:') ? didJob : i.botId ? wentWell : null;
+      if (wrote?.get(i.threadId, at) || later?.get(i.threadId, at)) i.settledAt = Date.now();
+    }
+  } catch {} finally {
+    try { msgs?.close(); } catch {}
+    try { rt?.close(); } catch {}
+  }
 }
 
 // A browser step expires after 30 minutes, so it can't wait for the 30-minute rule below. One that
@@ -386,13 +431,14 @@ function collectBrowserRequests(state, bots) {
     const bot = bots.find((b) => b.threadId === r.threadId || (b.tasks || []).some((t) => t.threadId === r.threadId));
     if (!bot) continue;
     upsertItem(state, `browser:${r.id}:${r.status}`, {
-      kind: 'needs-you', severity: 'urgent', botId: bot.id, threadId: r.threadId,
+      kind: 'needs-you', severity: 'urgent', botId: bot.id, threadId: r.threadId, at: r.at,
       title: r.status === 'waiting' ? `${bot.name} needs you in the browser` : `${bot.name} stopped waiting for you in the browser`,
       detail: `${r.text} Open /lite?help=${r.id}`
     });
   }
 }
 
+/** Returns false when the app could not be asked, so its earlier questions are kept. */
 async function collectNeedsYou(state, botNames) {
   try {
     const data = await getJson(`http://127.0.0.1:${ctx.ombPort}/api/needs-you`, 15000);
@@ -400,12 +446,15 @@ async function collectNeedsYou(state, botNames) {
       const ageMin = (Date.now() - (it.at || Date.now())) / 60000;
       if (ageMin < 30) continue; // the app already pushes fresh questions to the phone
       upsertItem(state, `needs:${it.id}`, {
-        kind: 'needs-you', severity: 'normal', botId: it.botId, threadId: it.threadId,
+        kind: 'needs-you', severity: 'normal', botId: it.botId, threadId: it.threadId, at: it.at,
         title: `${botNames.get(it.botId) || 'A bot'} is waiting for your answer`,
         detail: String(it.text || '').slice(0, 220)
       });
     }
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function collectLowAccounts(state, allowances) {
@@ -433,37 +482,45 @@ export async function runWatchdogOnce() {
   let moved = 0;
   let restored = 0;
   try {
+    // Without the allowances the quota guard has to wait, but failures and questions must not.
+    let error = null;
     const [botsData, allowances] = await Promise.all([
       getJson(`http://127.0.0.1:${ctx.ombPort}/api/bots`),
-      getJson(`http://127.0.0.1:${ctx.hubPort}/api/hub/allowances`, 60000)
+      getJson(`http://127.0.0.1:${ctx.hubPort}/api/hub/allowances`, 60000).catch((e) => { error = e.message; return null; })
     ]);
     const bots = botsData.bots || [];
     const botNames = new Map(bots.map((b) => [b.id, b.name]));
     const policy = loadPolicy();
-    if (cfg.quotaGuard) ({ moved, restored } = await quotaGuard(state, cfg, bots, allowances, policy));
+    if (cfg.quotaGuard && allowances) ({ moved, restored } = await quotaGuard(state, cfg, bots, allowances, policy));
     collectFromRuntime(state, cfg, botNames);
-    collectIncidents(state);
+    collectIncidents(state, bots);
     collectRoutineFailures(state);
     collectBrowserRequests(state, bots);
-    await collectNeedsYou(state, botNames);
-    collectLowAccounts(state, allowances);
+    const asked = await collectNeedsYou(state, botNames);
+    if (allowances) collectLowAccounts(state, allowances);
+    settleFailures(state);
+    keepMarks(state);
 
-    // Items that are no longer true resolve themselves (moves/restores stay 24h as history).
+    // Moves and restores stay 24h as history. Failures stay until they are dealt with. Everything
+    // else resolves itself once it is no longer true, unless this run could not look.
     const now = Date.now();
     for (const [k, it] of Object.entries(state.items)) {
-      const sticky = /^(move|restore|incident|routine|failed):/.test(k);
-      if (sticky ? now - it.firstSeen > 24 * 3600e3 : !it.seenThisRun) delete state.items[k];
+      const drop = /^(move|restore):/.test(k) ? now - it.firstSeen > 24 * 3600e3
+        : it.seenThisRun ? false
+          : /^(incident|routine|failed):/.test(k) ? Boolean(it.ackedAt || it.settledAt)
+            : k.startsWith('needs:') ? asked : k.startsWith('acct-low:') ? Boolean(allowances) : true;
+      if (drop) delete state.items[k];
     }
-    state.lastAllowanceSummary = (allowances.accounts || []).map((a) => ({
+    if (allowances) state.lastAllowanceSummary = (allowances.accounts || []).map((a) => ({
       displayName: a.displayName, instanceId: a.instanceId, headroom: headroomFor(a),
       fiveHour: a.fiveHour?.remainingPercent ?? null, weekly: a.weekly?.remainingPercent ?? null,
       weeklyResets: a.weekly?.resetsAtEastern || null, bots: (a.assignedBots || []).map((b) => b.name)
     }));
     saveState(state);
-    lastRun = { at: new Date().toISOString(), ms: Date.now() - started, error: null, moved, restored };
+    lastRun = { at: new Date().toISOString(), ms: Date.now() - started, error, moved, restored };
   } catch (e) {
     lastRun = { at: new Date().toISOString(), ms: Date.now() - started, error: e.message, moved, restored };
-    try { saveState(state); } catch {}
+    try { keepMarks(state); saveState(state); } catch {}
   } finally {
     running = false;
   }
@@ -487,12 +544,13 @@ export function getWatchdogStatus() {
 const SEV = { urgent: 0, normal: 1, info: 2 };
 
 /**
- * @param {{unnotified?: boolean, markNotified?: boolean, includeAcked?: boolean}} opts
+ * @param {{unnotified?: boolean, markNotified?: boolean, includeAcked?: boolean, viaTelegram?: boolean}} opts
+ *   viaTelegram: the Hub sends new items to Telegram itself, so there is nothing left for a bot to report.
  */
 export function getAttention(opts = {}) {
   const state = loadState();
-  let items = Object.values(state.items).filter((i) => opts.includeAcked || !i.ackedAt);
-  if (opts.unnotified) items = items.filter((i) => !i.notifiedAt && i.severity !== 'info');
+  let items = Object.values(state.items).filter((i) => opts.includeAcked || !(i.ackedAt || i.settledAt));
+  if (opts.unnotified) items = items.filter((i) => !opts.viaTelegram && !i.notifiedAt && i.severity !== 'info');
   items.sort((a, b) => (SEV[a.severity] ?? 3) - (SEV[b.severity] ?? 3) || b.lastSeen - a.lastSeen);
   if (opts.markNotified && items.length) {
     const now = Date.now();
@@ -502,6 +560,7 @@ export function getAttention(opts = {}) {
   return {
     ok: true,
     lastRun,
+    ...(opts.unnotified && opts.viaTelegram ? { note: 'New items go to Telegram by themselves now. There is nothing to report.' } : {}),
     counts: items.reduce((m, i) => ((m[i.severity] = (m[i.severity] || 0) + 1), m), {}),
     items: items.map(({ seenThisRun, ...rest }) => rest),
     accounts: state.lastAllowanceSummary || [],
@@ -509,12 +568,13 @@ export function getAttention(opts = {}) {
   };
 }
 
-export function acknowledgeAttention(keys = []) {
+/** @param {'ackedAt'|'notifiedAt'} mark notifiedAt: the person was told, but it is not dealt with yet. */
+export function acknowledgeAttention(keys = [], mark = 'ackedAt') {
   const state = loadState();
   const now = Date.now();
   let n = 0;
   for (const k of keys === 'all' ? Object.keys(state.items) : keys) {
-    if (state.items[k]) { state.items[k].ackedAt = now; n++; }
+    if (state.items[k]) { state.items[k][mark] = now; n++; }
   }
   saveState(state);
   return { ok: true, acknowledged: n };
@@ -575,15 +635,15 @@ export async function getDashboard() {
 }
 
 /** Retry: post a short follow-up into the bot's thread, exactly like typing it in the app. */
-export async function retryBotThread(botId, threadId, text = 'Please pick up where you left off and retry the last step that failed or stalled.') {
+export async function retryBotThread(botId, threadId, text = 'Please pick up where you left off and retry the last step that failed or stalled.', sendId = `hub-retry-${Date.now()}`) {
   const res = await fetch(`http://127.0.0.1:${ctx.ombPort}/api/bots/${encodeURIComponent(botId)}/messages`, {
     method: 'POST',
     headers: authHeaders(),
-    body: JSON.stringify({ text, threadId, sendId: `hub-retry-${Date.now()}` }),
+    body: JSON.stringify({ text, threadId, sendId }),
     signal: AbortSignal.timeout(30000)
   });
   const j = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(j.error || `HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(j.error || `HTTP ${res.status}`), { status: res.status });
   return { ok: true };
 }
 
