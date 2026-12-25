@@ -130,13 +130,13 @@ const TOOLS = [
   },
   {
     name: 'hub_calendar_and_reminders',
-    description: 'List upcoming calendar events and personal reminders, or add a new reminder.',
+    description: 'List upcoming calendar events and personal reminders, or add a reminder. A reminder with a dueAt is sent to Telegram at that time, with Done and Tomorrow buttons.',
     inputSchema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['list', 'add_reminder'], description: 'Action to perform (default list)' },
         title: { type: 'string', description: 'Reminder title when action is add_reminder' },
-        dueAt: { type: 'string', description: 'Optional ISO-8601 due date/time for the reminder' }
+        dueAt: { type: 'string', description: 'When to send the reminder, ISO-8601 with UTC offset (without one, the PC\'s own time). Without dueAt it is only listed, never sent.' }
       }
     }
   },
@@ -339,18 +339,21 @@ async function handleToolCall(name, args = {}) {
   }
   if (name === 'hub_calendar_and_reminders') {
     if (args.action === 'add_reminder' && args.title) {
+      // A day without a time would mean midnight in London; nine in the morning here is what people expect.
+      const due = args.dueAt ? new Date(/^\d{4}-\d{2}-\d{2}$/.test(args.dueAt) ? `${args.dueAt}T09:00:00` : args.dueAt) : null;
+      if (due && Number.isNaN(due.getTime())) return { content: [{ type: 'text', text: 'dueAt is not a date I can read. Use ISO-8601, for example 2030-01-31T09:00:00-05:00.' }], isError: true };
       const state = loadMuseState();
       const rem = {
         id: `rem_${Date.now().toString(36)}`,
         title: String(args.title).trim(),
-        dueAt: args.dueAt ? new Date(args.dueAt).toISOString() : null,
+        dueAt: due ? due.toISOString() : null,
         completed: false,
         notified: false,
         createdAt: new Date().toISOString()
       };
       state.reminders.unshift(rem);
       saveMuseState({ reminders: state.reminders });
-      return { content: [{ type: 'text', text: `Added reminder: ${JSON.stringify(rem)}` }] };
+      return { content: [{ type: 'text', text: `Added reminder: ${JSON.stringify(rem)}\n${due ? `If Telegram is connected, it arrives there on ${due.toLocaleString('en-US')} (this PC's time).` : 'It has no time, so it will not be sent. Ask when it should arrive if that matters.'}` }] };
     }
     const events = await syncHubCalendars(false);
     const state = loadMuseState();
