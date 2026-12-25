@@ -576,7 +576,7 @@ export function buildStalledRadar() {
 export function searchNativeConversations(query, limit = 10) {
   const raw = String(query || '').trim().toLowerCase();
   if (!raw) return [];
-  const tokens = raw.replace(/[^a-z0-9_\-\s]/g, ' ').split(/\s+/).filter((w) => w.length >= 2);
+  const tokens = raw.replace(/[^\p{L}\p{N}_\-\s]/gu, ' ').split(/\s+/).filter((w) => w.length >= 2);
   const threads = listNativeConversations(80);
   if (tokens.length === 0) return threads.slice(0, limit);
 

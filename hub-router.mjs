@@ -3,8 +3,9 @@ import { disabledHubAccounts } from './openmausbot/dist-server/hub-account-polic
 //
 // Fits your exact setup: bots run on *accounts* (Codex, 3x Google/Antigravity) instead of per-token APIs.
 // Flow when a prompt is sent to any bot:
-//   1. Fast zero-cost bypasses: short continuations ("ok", "yes", "go") keep current model unless quota < 12%;
-//      scheduled routines stay on Flash.
+//   1. Fast zero-cost bypasses: short continuations ("ok", "next", "ادامه بده") keep the chat's model unless
+//      quota < 12% or the work before them was clearly hard; scheduled routines stay on Flash.
+//      A bot set to "Fixed" on the dashboard is never re-routed.
 //   2. Context-rich AI judge (~1s, ~700 tokens, zero agent/MCP overhead): calls gemini-2.5-flash-lite directly
 //      via Antigravity OAuth using: bot role + thread's FIRST message (goal) + last 12 text/digest messages + prompt.
 //   3. Account + online-price optimizer: combines the AI's tier with live /api/hub/allowances headroom and
@@ -151,54 +152,111 @@ export async function loadCatalog(force = false) {
 function priceFor(model, tier, catalog, policy) {
   const hit = catalog.models?.[slug(model.id)] || catalog.models?.[slug(model.label)];
   if (hit) return { perM: hit.blendedPerM, source: `openrouter:${hit.id}` };
-  return { perM: policy.fallbackPricePerM[tier] ?? 4, source: 'tier-default' };
+  const premium = PREMIUM_RE.test(`${model.id} ${model.label || ''}`) ? 3 : 1;
+  return { perM: (policy.fallbackPricePerM[tier] ?? 4) * premium, source: 'tier-default' };
+}
+
+// -----------------------------------------------------------------------------
+// Reading a message (local, no model call). These rules live in code, not in router-policy.json, because
+// that file is written once and then kept, so new defaults there would never reach an existing PC.
+// -----------------------------------------------------------------------------
+const words = (list) => new RegExp(`(?<![\\p{L}\\p{N}])(?:${list})(?![\\p{L}\\p{N}])`, 'iu');
+// Words worth recognising when they are misspelled.
+const SPELLING = ['analyze', 'architecture', 'calendar', 'compare', 'debugging', 'diagnose', 'implement', 'improve',
+  'investigate', 'migrate', 'optimize', 'proceed', 'continue', 'refactor', 'refactoring', 'remind', 'research',
+  'rewrite', 'schedule', 'simulation', 'summarize', 'synthesize', 'thesis', 'tomorrow', 'translate'];
+const REAL_WORDS = new Set(['reactor', 'rewind']); // one letter away from the list above, but meant
+
+/** One letter missing, extra or wrong, or two swapped. */
+function oneSlip(a, b) {
+  if (a === b || Math.abs(a.length - b.length) > 1) return a === b;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  const [x, y] = [a.slice(i), b.slice(i)];
+  return x.slice(1) === y.slice(1) || x.slice(1) === y || x === y.slice(1) ||
+    (x[0] === y[1] && x[1] === y[0] && x.slice(2) === y.slice(2));
+}
+
+function tidy(text) {
+  return String(text || '').toLowerCase()
+    .replace(/[\u2018\u2019']/g, '')
+    .replace(/ي/g, 'ی').replace(/ك/g, 'ک').replace(/\u200c/g, ' ')
+    .replace(/[a-z]{6,}/g, (w) => (!REAL_WORDS.has(w) && SPELLING.find((k) => k[0] === w[0] && oneSlip(w, k))) || w)
+    .replace(/\s+/g, ' ').trim();
+}
+
+const REMIND_RE = /^(?:please |pls |can you |could you )?(?:remind me|set (?:a |me a )?reminder)\b|^(?:لطفا )?(?:یادم بنداز|یادم بیار|یادآوری کن)/;
+const HARD_RE = [
+  words('debug|debugging|refactor|refactoring|redesign|migrate|diagnose|prove|derive|race condition|deadlock|memory leak|deep research|deep dive|(?:literature|systematic) review|think (?:hard|deeply)|دیباگ|ریفکتور|اثبات کن'),
+  /\b(?:fix|find|trace|investigate|reproduce)\b.{0,70}\b(?:bug|race condition|regression|crash|deadlock|memory leak|intermittent failure)\b/,
+  /\b(?:reconcile|synthesize|critically (?:evaluate|compare))\b.{0,100}\b(?:studies|papers|evidence|findings|sources)\b/,
+  /\b(?:design|architect|build|develop|implement)\b.{0,60}\b(?:system|database|schema|architecture|engine|pipeline|api|app|application|platform|backend)\b/,
+  /\b(?:write|rewrite|draft|revise|edit|finish|restructure)\b.{0,40}\b(?:thesis|dissertation|manuscript|chapter)\b/,
+  /\b(?:optimize|optimise|speed up)\b.{0,40}\b(?:code|simulation|model|engine|algorithm|solver|strategy|query|script)\b/,
+  /(?:پایان ?نامه|رساله).{0,60}(?:بنویس|بازنویسی|ویرایش|کامل کن|اصلاح)|(?:بنویس|بازنویسی|ویرایش).{0,60}(?:پایان ?نامه|رساله)|کد.{0,60}(?:باگ|کرش)/
+];
+const TROUBLE_RE = words('error|errors|bug|bugs|broken|breaks|crash|crashes|crashed|crashing|fail|fails|failed|failing|fix|wrong|stuck|slow|freezes|not working|(?:isnt|doesnt|didnt|dont|wont|cant) work|not (?:answering|responding|loading)|keeps|خطا|باگ|کرش|کار نمیکنه|کار نمی کنه|خراب|درست کن');
+const WORK_RE = words('analyze|analyse|apply|book|build|buy|calculate|cancel|clean|compare|convert|create|design|draft|edit|email (?:him|her|them|to)|explain|fill|grade|implement|improve|investigate|make|optimize|optimise|order|organi[sz]e|pay|plan|prepare|proofread|register|rebook|reply|research|reschedule|respond|review|revise|rewrite|run|set up|sign up|solve|submit|translate|upload|why|write|code|بنویس|بازنویسی|ترجمه|تحقیق|مقایسه|تحلیل|حساب کن|رزرو|بخر|بساز|آماده کن|اصلاح|ویرایش|چرا');
+const SMALL_TALK_RE = /^(?:hi|hello|hey|salam|good (?:morning|night|evening)|thanks|thank you|thx|great|perfect|nice|cool|good job|well done|merci|mamnoon|سلام|مرسی|ممنون|خوبی|دمت گرم|عالی|خسته نباشی|صبح بخیر|شب بخیر)(?![\p{L}\p{N}])/u;
+const ASK_RE = /^(?:(?:please|pls|hey|ok|so|and|can (?:you|u)|could you) )*(?:what|whats|when|whens|where|wheres|who|whos|which|how (?:much|many|long)|is|are|did|do i|does|has|have|any|check|show|list|open|read|reed|see|tell me|give me|send me|get me|add|put|mark)\b/;
+const LOOKUP_RE = words('weather|temperature|time|dates?|days?|price|cost|rate|score|status|quota|usage|left|emails?|e-?mails?|mail|inbox|messages?|calendar|meetings?|appointments?|reminders?|events?|news|bots?|list|files?|folder|today|todays|tonight|tomorrow|yesterday|up|online|offline|running|done|finished');
+const FA_LOOKUP_RE = /چک کن|نشون بده|نشان بده|چنده|چند شد|ساعت چند|چه ساعتی|کی هست|چه جلسه|هوا|چه خبر|لیست/;
+
+// Words a "carry on" message is made of. A message with only these words means "keep doing what you were doing".
+const GO_WORDS = new Set(('go going ahead continue proceed resume next nxt yes yep yeah yup ya sure ok okay okey k start send approved approve agreed finish retry ' +
+  'do run carry keep both all ادامه برو بله آره اره باشه اوکی اوکیه بعدی انجام انجامش تمومش همه edame boro bale bashe badi').split(' '));
+const FILLER_WORDS = new Set(('it that this them the rest one two three first second last other option number step part task item please pls plz now then and of for ' +
+  'me you can lets just on with to again try email no nope thing looks sounds good great fine a b c done thanks thank so well i بده بدید کن کنید رو را خب خوب لطفا حالا مورد گزینه مرحله bede kon').split(' '));
+
+function isCarryOn(t) {
+  const list = t.replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean);
+  if (!list.length || list.length > 8) return false;
+  if (GO_WORDS.has(list[0]) && GO_WORDS.has(list[1])) return true; // "yes go ahead with your plan"
+  return list.some((w) => GO_WORDS.has(w)) && list.every((w) => GO_WORDS.has(w) || FILLER_WORDS.has(w) || /^\p{N}+$/u.test(w));
 }
 
 export function classifyTask(text, policy = loadPolicy()) {
-  const t = String(text || '');
-  const lower = t.toLowerCase();
-  const tag = t.match(/(?:^|\s)#(light|standard|heavy)\b/i);
+  const raw = String(text || '');
+  const tag = raw.match(/(?:^|\s)#(light|standard|heavy)\b/i);
   if (tag) return { tier: tag[1].toLowerCase(), score: null, reasons: ['explicit tier'], confident: true };
-  if (/^(?:what (?:is|does)|define)\b/i.test(t) && t.length < 100 && !/\b(and|then|why|caus\w+)\b/i.test(t)) {
-    return { tier: 'standard', score: 1, reasons: ['short explanatory question'] };
+  const full = tidy(raw);
+  // In a long paste, the request itself is at the start or the end.
+  const t = full.length > 1500 ? `${full.slice(0, 500)} … ${full.slice(-500)}` : full;
+  const work = WORK_RE.test(t);
+  const trouble = TROUBLE_RE.test(t);
+
+  if (REMIND_RE.test(t)) return { tier: 'light', score: null, reasons: ['reminder'], confident: true };
+  if (HARD_RE.some((re) => re.test(t))) return { tier: 'heavy', score: null, reasons: ['engineering, proof or deep research'], confident: true };
+  if (trouble && /```|\b(?:function|class|def|import) |\.(?:py|mjs|js|ts)\b/.test(raw)) {
+    return { tier: 'heavy', score: null, reasons: ['code that fails'], confident: true };
   }
-  const engineering = /\b(debug|refactor|redesign|migrate|diagnose|prove|derive)\b|\b(?:fix|trace|investigate|reproduce)\b.{0,70}\b(?:bug|race condition|regression|crash|deadlock|memory leak|intermittent failure)\b/i;
-  const synthesis = /\b(?:reconcile|synthesi[sz]e|critically (?:evaluate|compare))\b.{0,100}\b(?:studies|papers|evidence|findings|sources)\b/i;
-  if (engineering.test(t) || synthesis.test(t)) {
-    return { tier: 'heavy', score: null, reasons: [engineering.test(t) ? 'engineering or proof' : 'research synthesis'], confident: true };
+  if (t.length < 160 && !work && !trouble) {
+    if (SMALL_TALK_RE.test(t) && t.length < 60) return { tier: 'light', score: null, reasons: ['small talk'], confident: true, smallTalk: true };
+    if ((ASK_RE.test(t) && LOOKUP_RE.test(t)) || FA_LOOKUP_RE.test(t)) {
+      return { tier: 'light', score: null, reasons: ['simple lookup'], confident: true };
+    }
   }
-  if (/\b(draft|rewrite|translate|compare|analy[sz]e|implement)\b/i.test(t)) {
-    return { tier: 'standard', score: 1, reasons: ['writing, analysis or implementation'] };
+
+  const hits = (list) => (list || []).filter((k) => new RegExp(`\\b${k}`, 'i').test(t));
+  const heavyHits = hits(policy.heavyKeywords);
+  const lightHits = hits(policy.lightKeywords);
+  if (heavyHits.length > 1) return { tier: 'heavy', score: null, reasons: [`heavy: ${heavyHits.join(', ')}`] };
+  if (raw.length > 2500 && !/\b(?:summari[sz]e|translate|reply|respond|draft|rewrite|proofread|forward|email)\b/.test(t)) {
+    return { tier: 'heavy', score: null, reasons: ['long, detailed request'] };
   }
-  if (/^(?:(?:please|can you|could you)\s+)?(?:check (?:the |my )?(?:status|quota|inbox)|(?:list|show) (?:the |my )?(?:files|meetings|bots)|remind me)\b/i.test(t) &&
-      !/\b(and|then|implement|analy[sz]e|compare|explain)\b/i.test(t) && t.length < 160) {
-    return { tier: 'light', score: null, reasons: ['simple lookup or reminder'], confident: true };
-  }
-  const reasons = [];
-  let score = 1;
-  if (t.length > 2500) { score += 1; reasons.push('long prompt'); }
-  else if (t.length < 120) { score -= 0.6; reasons.push('very short prompt'); }
-  else if (t.length < 280) { score -= 0.5; reasons.push('short prompt'); }
-  if (/```|function |class |def |import |\.py\b|\.mjs\b|\.js\b|\.ts\b/.test(t)) {
-    score += 0.6;
-    reasons.push('contains code');
-  }
-  const heavyHits = policy.heavyKeywords.filter((k) => new RegExp(`\\b${k}`, 'i').test(lower));
-  const lightHits = policy.lightKeywords.filter((k) => new RegExp(`\\b${k}`, 'i').test(lower));
-  if (heavyHits.length) {
-    score += Math.min(1.5, 0.7 * heavyHits.length);
-    reasons.push(`heavy: ${heavyHits.join(', ')}`);
-  }
-  if (lightHits.length) {
-    score -= Math.min(1.5, 0.6 * lightHits.length);
-    reasons.push(`light: ${lightHits.join(', ')}`);
-  }
-  const tier = score >= 1.9 ? 'heavy' : score <= 0.4 ? 'light' : 'standard';
-  return { tier, score: Number(score.toFixed(2)), reasons };
+  if (trouble) return { tier: 'standard', score: null, reasons: ['something is not working'], trouble: true };
+  if (work || heavyHits.length) return { tier: 'standard', score: null, reasons: [heavyHits.length ? `heavy: ${heavyHits.join(', ')}` : 'writing, analysis or an errand'] };
+  if (lightHits.length) return { tier: 'light', score: null, reasons: [`light: ${lightHits.join(', ')}`] };
+  // Nothing says how hard this is: a middle model is safer than a weak one.
+  return { tier: 'standard', score: null, reasons: ['no clear sign, playing safe'], vague: true };
 }
 
-function modelTier(model, policy) {
-  const hay = `${model.id} ${model.label}`.toLowerCase();
+// The dearest, scarcest model families. Saved policy files don't list them, which made them look ordinary.
+const PREMIUM_RE = /fable|astra/i;
+
+export function modelTier(model, policy) {
+  const hay = `${model.id} ${model.label || ''}`.toLowerCase();
+  if (PREMIUM_RE.test(hay)) return 'heavy';
   for (const rule of policy.modelTiers) {
     if (new RegExp(rule.match, 'i').test(hay)) return rule.tier;
   }
@@ -349,6 +407,7 @@ export async function aiJudgeTask({ botInfo, firstGoal, recentTurns, prompt }) {
     '- "light": searching/scanning local files, papers, citations, or spreadsheets; finding names/references; adding items to a list/table; quick inbox/calendar checks; simple lookups; status updates; short replies; reminders; summarizing text.',
     '- "standard": normal writing/drafting emails or reports, multi-step web/form automation, moderate data analysis, standard scripts or small code edits.',
     '- "heavy": complex coding/debugging/refactoring, multi-file engineering, test regressions, mathematical proofs, deep thesis/research synthesis.',
+    'The user often writes short, misspelled messages, sometimes in Persian: judge the work asked for, not the length or spelling.',
     'Use the thread history (especially the original goal and recent turns) so short follow-ups like "do the next part" inherit the true task difficulty.',
     'Reply ONLY with JSON: {"tier":"light|standard|heavy","reason":"<=10 words"}.'
   ].join('\n');
@@ -562,7 +621,47 @@ export async function applyRoute(botNameOrId, rec, threadId) {
 // -----------------------------------------------------------------------------
 // Automatic Pre-Turn Router (called by server.js on POST /api/bots/:id/messages)
 // -----------------------------------------------------------------------------
-const QUICK_ACK_RE = /^(ok|okay|yes|yep|yeah|no|nope|go|continue|resume|retry|done|send|send it|send that|send that email|looks good|sounds good|proceed|please proceed|thanks|thank you)[.!?\s]*$/i;
+const SAY_AGAIN_RE = words('still|again|same (?:thing|error|problem)|هنوز|دوباره|بازم');
+
+/** Bots Moji set to "Fixed" on the dashboard stay on their model. */
+function isFixedBot(botId) {
+  try {
+    return (JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'watchdog-config.json'), 'utf8')).fixedBots || []).includes(botId);
+  } catch { return false; }
+}
+
+const higher = (...tiers) => tiers.filter(Boolean).sort((a, b) => TIER[b] - TIER[a])[0];
+
+/**
+ * How hard a message is, given the chat it arrives in. A short follow-up ("go", "next", "still not working")
+ * says nothing by itself, so it takes its difficulty from the work it follows.
+ */
+export function classifyInChat({ prompt, firstGoal = '', recentTurns = [], lastTurnFailed = false, currentTier }, policy = loadPolicy()) {
+  const own = classifyTask(prompt, policy);
+  const t = tidy(prompt);
+  const carryOn = !own.confident && isCarryOn(t);
+  const said = recentTurns.filter((l) => l.startsWith('[user/')).map((l) => l.replace(/^\[[^\]]+\]\s*/, ''));
+  if (own.reasons[0] === 'explicit tier') return own;
+  if (!said.length) return own.vague ? { ...own, tier: higher(own.tier, currentTier) } : own;
+  if (own.smallTalk) return { ...own, tier: currentTier || own.tier, continueChat: true, reasons: ['continue this chat'] };
+  // The hardest of the last few real requests: "go" after a quick question still belongs to the big job before it.
+  const jobs = said.filter((l) => !isCarryOn(tidy(l))).slice(-4).map((l) => classifyTask(l, policy)).filter((c) => !c.vague);
+  if (!jobs.length && firstGoal) jobs.push(classifyTask(firstGoal, policy));
+  const work = higher(...jobs.filter((c) => c.confident || lastTurnFailed).map((c) => c.tier));
+  if (carryOn) {
+    return { tier: higher(currentTier || own.tier, work), score: null, confident: true, continueChat: true,
+      retry: lastTurnFailed, reasons: [lastTurnFailed ? 'retry after failed turn' : 'continue this chat'] };
+  }
+  if (own.trouble && t.length < 200) {
+    const base = higher(currentTier, work, 'standard');
+    const stronger = SAY_AGAIN_RE.test(t) || lastTurnFailed; // it already failed once at this strength
+    return { ...own, tier: stronger ? 'heavy' : base, continueChat: !stronger, retry: lastTurnFailed,
+      reasons: [stronger ? 'still not working, so a stronger model' : 'fixing the work in this chat'] };
+  }
+  const slight = own.vague || (own.tier === 'light' && !own.confident); // "make it shorter", "add one more"
+  if (slight && t.length < 200) return { ...own, tier: higher(currentTier || own.tier, work), continueChat: true, reasons: ['follow-up in this chat'] };
+  return own;
+}
 
 export async function autoRouteMessage({ botId, threadId, text, allowances } = {}) {
   const t0 = Date.now();
@@ -574,34 +673,24 @@ export async function autoRouteMessage({ botId, threadId, text, allowances } = {
 
   const ctx = getThreadContext(threadId, botId);
   const botName = ctx.botInfo.name;
+  if (isFixedBot(ctx.botInfo.id)) return { skipped: true, reason: 'bot is set to Fixed' };
 
   const policy = loadPolicy();
   const current = ctx.botInfo.modelSelection;
-  const explicit = prompt.match(/(?:^|\s)#(light|standard|heavy)\b/i);
-  const continuation = QUICK_ACK_RE.test(prompt) || /^(?:do (?:it|that|the next (?:part|step))|keep going|try again|same (?:thing|error)|still (?:broken|fails?|failing))[.!?\s]*$/i.test(prompt);
-  const retry = ctx.lastTurnFailed && continuation;
-  const history = [...ctx.recentTurns].reverse().find((line) =>
-    line.startsWith('[user/') && !QUICK_ACK_RE.test(line.replace(/^\[[^\]]+\]\s*/, '')));
-  const previousTask = history?.replace(/^\[[^\]]+\]\s*/, '') || ctx.firstGoal;
-  const fallback = classifyTask(continuation && previousTask ? previousTask : prompt, policy);
   const currentTier = current?.model && modelTier({ id: current.model, label: current.model }, policy);
+  const local = classifyInChat({ ...ctx, prompt, currentTier }, policy);
   let decided;
-  if (explicit) {
-    decided = { tier: explicit[1].toLowerCase(), reason: 'requested tier', judge: 'override' };
-  } else if (continuation && currentTier) {
-    decided = { tier: retry && TIER[fallback.tier] > TIER[currentTier] ? fallback.tier : currentTier,
-      reason: retry ? 'retry after failed turn' : 'continue this chat', judge: 'thread' };
-  } else if (fallback.confident || /^\[Scheduled routine\b/i.test(prompt)) {
-    decided = { tier: fallback.tier, reason: fallback.reasons.join(', '), judge: 'local' };
+  if (local.confident || /^\[Scheduled routine\b/i.test(prompt)) {
+    decided = { tier: local.tier, reason: local.reasons.join(', '), judge: local.continueChat ? 'thread' : 'local' };
   }
   const [availability, judgment] = await Promise.all([
     allowances || currentAllowances(),
     decided || aiJudgeTask({ ...ctx, prompt })
   ]);
-  decided = judgment || { tier: fallback.tier, reason: fallback.reasons.join(', ') || 'normal task', judge: 'local' };
+  decided = judgment || { tier: local.tier, reason: local.reasons.join(', ') || 'normal task', judge: 'local' };
   const routed = await routeTask({
     text: prompt, botName, tier: decided.tier, allowances: availability, policy,
-    contextTokens: ctx.contextTokens, current, retry, continueChat: continuation
+    contextTokens: ctx.contextTokens, current, retry: Boolean(local.retry), continueChat: Boolean(local.continueChat)
   });
   if (!routed.ok) return { skipped: true, reason: routed.note };
   const rec = routed.recommendation;

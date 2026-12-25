@@ -11,6 +11,7 @@ import {
   HUB_BASE_URL,
   HUB_PORT,
   OMB_PORT,
+  DATA_DIR,
   OMB_DATA_DIR,
   PUBLIC_DIR,
   buildStalledRadar,
@@ -39,6 +40,7 @@ import { disabledHubAccounts, hubAccountDisabledMessage, isHubAccountAllowed, se
 import { createLiteBrowser } from './lite-browser.mjs';
 import { createChromeKeeper } from './chrome-keeper.mjs';
 import { createBrowserHelp } from './browser-help.mjs';
+import { rememberFinishRule, withFinishRule } from './hub-bot-rules.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -94,6 +96,8 @@ function ensureOmbConfig() {
   if (!String(cfg.everyBotRules).includes('HUB-NO-RESTART')) {
     cfg.everyBotRules += `\n\nHUB-NO-RESTART: Never stop, kill or restart the AI Studio Hub or OpenMausBot (node server.js, ports 4747 and 8799) on your own. A restart cuts the phone link and every bot's running turn. If a change needs a restart, finish the change, then tell Moji in one line what needs restarting and wait for his OK.`;
   }
+  // Bots finish what they start. Added once, after Moji's own text (hub-bot-rules.mjs).
+  cfg.everyBotRules = withFinishRule(cfg.everyBotRules, DATA_DIR);
   cfg.newBotDefaults = cfg.newBotDefaults || {};
   cfg.newBotDefaults.profile = cfg.newBotDefaults.profile || {};
   if (!cfg.newBotDefaults.profile.approvalMode) {
@@ -134,6 +138,7 @@ function ensureOmbConfig() {
 
   try {
     fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
+    rememberFinishRule(cfg.everyBotRules, DATA_DIR);
   } catch (e) {
     console.warn('[AI Hub] Could not write OpenMausBot config.json:', e.message);
   }
