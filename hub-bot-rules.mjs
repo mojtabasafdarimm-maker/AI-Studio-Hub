@@ -6,7 +6,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const FINISH_RULE = 'HUB-FINISH: Finish what you start. Do every step you can before you reply, not only the first one. ' +
+export const FINISH_RULE = 'HUB-FINISH: Finish what you start for Moji. Do every step you can before you reply, not only the first one. ' +
+  'Stop for their OK before anything that sends, submits, pays, publishes or deletes, such as the final Submit of a job application, unless they already told you to do exactly that. ' +
   'If you stop with work left, end with one line: "Next:" and the next step. If that step is yours but has to wait (for a reply, a download, a limit), ' +
   'set check_back now so you return on your own, and say when; never promise to come back without it, and if check_back is refused, say who has to pick it up. ' +
   'If you cannot go on without Moji, first do everything that does not depend on it, then end with one line: "Need you:" and the exact thing to decide, send or tap. ' +
