@@ -115,8 +115,18 @@ function __ashLiteSnapshot(maxItems, maxText) {
       if (BLOCK_SKIP.has(tag)) continue;
       if (el.getAttribute('aria-hidden') === 'true') continue;
       if (!visible(el)) {
-        // display:contents and some custom elements report no box but have visible children
-        if (getComputedStyle(el).display !== 'contents' && !el.shadowRoot) continue;
+        // display:contents and some custom elements report no box but have visible children.
+        // So does a zero-size wrapper (e.g. a <form>) whose fields are positioned on their own:
+        // keep walking into it unless CSS hides it or clips its overflow.
+        const cs = getComputedStyle(el);
+        const hidden = cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0;
+        const clips = /hidden|clip/.test(cs.overflow);
+        const wrapper = cs.display === 'contents' || el.shadowRoot || (!hidden && !clips && el.firstElementChild);
+        if (!wrapper) continue;
+        // A box-less wrapper is never an item itself: only look inside it.
+        if (el.shadowRoot) walk(el.shadowRoot, doc, frameDepth);
+        walk(el, doc, frameDepth);
+        continue;
       }
 
       if (tag === 'IFRAME' || tag === 'FRAME') {
@@ -156,8 +166,13 @@ function __ashLiteSnapshot(maxItems, maxText) {
         } else if (type === 'select') {
           it.val = el.value;
           it.opts = Array.from(el.options).slice(0, 200).map((o) => [o.value, norm(o.text).slice(0, 80)]);
-        } else if (type !== 'password' && type !== 'file') {
+        } else if (type !== 'file') {
+          // Passwords included on purpose: the owner wants a filled-in login to show on the phone
+          // too. This only travels to a paired phone (the /api/hub/lite routes require pairing).
           it.val = String(el.isContentEditable && tag !== 'INPUT' ? el.innerText : el.value || '').slice(0, 2000);
+          // Chrome hides an autofilled password from the page until someone interacts with it,
+          // so the value reads empty here even though Chrome will submit it. Flag it for the phone.
+          if (!it.val) { try { if (el.matches(':autofill') || el.matches(':-webkit-autofill')) it.af = 1; } catch (e) {} }
         }
         if (el.maxLength > 0) it.max = el.maxLength;
         if (el.inputMode) it.im = el.inputMode;
@@ -357,7 +372,10 @@ const KEYS = {
   Escape: { key: 'Escape', code: 'Escape', keyCode: 27 },
   Backspace: { key: 'Backspace', code: 'Backspace', keyCode: 8 },
   ArrowDown: { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40 },
-  ArrowUp: { key: 'ArrowUp', code: 'ArrowUp', keyCode: 38 }
+  ArrowUp: { key: 'ArrowUp', code: 'ArrowUp', keyCode: 38 },
+  ArrowLeft: { key: 'ArrowLeft', code: 'ArrowLeft', keyCode: 37 },
+  ArrowRight: { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39 },
+  Delete: { key: 'Delete', code: 'Delete', keyCode: 46 }
 };
 
 export function createLiteBrowser({ cdpUrl }) {
@@ -452,10 +470,61 @@ export function createLiteBrowser({ cdpUrl }) {
     return { ok: true, tabId: tab.id, hash, ...snap };
   }
 
-  async function mouseClick(c, x, y) {
+  async function mouseClick(c, x, y, { count = 1, button = 'left' } = {}) {
     await c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' });
-    await c.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
-    await c.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+    for (let n = 1; n <= count; n++) {
+      await c.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons: button === 'right' ? 2 : 1, clickCount: n });
+      await c.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, buttons: 0, clickCount: n });
+    }
+  }
+
+  // fx/fy are fractions of the visible page (what the phone's screen picture shows).
+  async function toPagePoint(c, fx, fy) {
+    const vp = await evalIn(c, () => ({ w: window.innerWidth, h: window.innerHeight }));
+    return {
+      x: Math.max(0, Math.min(1, Number(fx) || 0)) * vp.w,
+      y: Math.max(0, Math.min(1, Number(fy) || 0)) * vp.h
+    };
+  }
+
+  // Trackpad-style screen control: quick, no page snapshot afterwards.
+  async function pointer(body = {}) {
+    const tab = await pickTab(body.tabId);
+    const c = await conn(tab);
+    const { x, y } = await toPagePoint(c, body.fx, body.fy);
+    switch (body.type) {
+      case 'move':
+        await c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' });
+        break;
+      case 'click': {
+        const button = body.button === 'right' ? 'right' : 'left';
+        if (body.second) {
+          // Second tap of a double-tap: the first click was already sent, so add only the
+          // press/release that carries clickCount 2 (that's what fires dblclick).
+          await c.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons: 1, clickCount: 2 });
+          await c.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, buttons: 0, clickCount: 2 });
+        } else {
+          await mouseClick(c, x, y, { button });
+        }
+        break;
+      }
+      case 'wheel':
+        await c.send('Input.dispatchMouseEvent', {
+          type: 'mouseWheel', x, y, button: 'none',
+          deltaX: Math.max(-3000, Math.min(3000, Number(body.dx) || 0)),
+          deltaY: Math.max(-3000, Math.min(3000, Number(body.dy) || 0))
+        });
+        break;
+      case 'text':
+        if (body.text) await c.send('Input.insertText', { text: String(body.text).slice(0, 2000) });
+        break;
+      case 'key':
+        await pressKey(c, String(body.key));
+        break;
+      default:
+        throw new Error(`Unknown pointer action: ${body.type}`);
+    }
+    return { ok: true, tabId: tab.id };
   }
 
   async function pressKey(c, name) {
@@ -600,10 +669,17 @@ export function createLiteBrowser({ cdpUrl }) {
     return note ? { ...snap, note } : snap;
   }
 
-  async function screenshot({ tabId, quality = 55 } = {}) {
+  async function screenshot({ tabId, quality = 55, width = 0 } = {}) {
     const tab = await pickTab(tabId);
     const c = await conn(tab);
-    const r = await c.send('Page.captureScreenshot', { format: 'jpeg', quality: Math.max(20, Math.min(90, quality)) }, 10000);
+    const params = { format: 'jpeg', quality: Math.max(20, Math.min(90, quality)) };
+    // Optional downscale to the phone's width: far fewer bytes per frame over the tunnel.
+    const w = Math.max(0, Math.min(2000, Number(width) || 0));
+    if (w) {
+      const vp = await evalIn(c, () => ({ w: window.innerWidth, h: window.innerHeight }));
+      if (vp.w > w) params.clip = { x: 0, y: 0, width: vp.w, height: vp.h, scale: w / vp.w };
+    }
+    const r = await c.send('Page.captureScreenshot', params, 10000);
     return Buffer.from(r.data, 'base64');
   }
 
@@ -625,6 +701,7 @@ export function createLiteBrowser({ cdpUrl }) {
     },
     snapshot,
     act,
+    pointer,
     screenshot,
     newTab,
     activateTab

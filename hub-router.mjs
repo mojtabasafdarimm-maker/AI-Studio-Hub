@@ -1,3 +1,4 @@
+import { disabledHubAccounts } from './openmausbot/dist-server/hub-account-policy.mjs';
 // hub-router.mjs — Subscription-aware AI task router for AI Studio Hub.
 //
 // Fits your exact setup: bots run on *accounts* (Codex, 3x Google/Antigravity) instead of per-token APIs.
@@ -11,14 +12,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { DATA_DIR, OMB_DATA_DIR } from './hub-core.mjs';
+import { DATA_DIR, HUB_ACCOUNT_POLICY_FILE, OMB_DATA_DIR, HUB_BASE_URL as HUB, OMB_BASE_URL as OMB } from './hub-core.mjs';
 
 const POLICY_FILE = path.join(DATA_DIR, 'router-policy.json');
 const CATALOG_FILE = path.join(DATA_DIR, 'model-catalog.json');
 const STATE_FILE = path.join(DATA_DIR, 'router-state.json');
 const CATALOG_TTL_MS = 24 * 3600 * 1000;
-const HUB = 'http://127.0.0.1:4747';
-const OMB = 'http://127.0.0.1:8799';
+
+// GEMINI BAN (Moji, 2026-12-06): while the file <DATA_DIR>/GEMINI_BLOCKED exists, the Hub never routes to,
+// judges with, moves to, or restores onto any Gemini model or Google/Antigravity account.
+// To re-allow Gemini later: delete that file (and restore the *.bak-gemini-* backups if wanted).
+export const GEMINI_BLOCK_FILE = path.join(DATA_DIR, 'GEMINI_BLOCKED');
+export const geminiBlocked = () => fs.existsSync(GEMINI_BLOCK_FILE);
+export const isGeminiSel = (instanceId, model) => /^antigravity/i.test(String(instanceId || '')) || /gemini|orchestrator|neon|hydrogen|helium/i.test(String(model || ''));
 
 const TIER = { light: 0, standard: 1, heavy: 2 };
 
@@ -26,10 +32,11 @@ export const DEFAULT_POLICY = {
   minHeadroomPercent: 12,
   modelTiers: [
     { match: 'opus|neon|orchestrator|argon|gpt-6\\.2-sol|gpt-5\\.5|sol$', tier: 'heavy' },
-    { match: 'sonnet|carbon|gpt-oss|gpt-6-luna|luna|pro', tier: 'standard' },
-    { match: 'flash|hydrogen|mini|lite|haiku', tier: 'light' }
+    { match: 'sonnet|gpt-oss|gpt-6-luna|luna|pro', tier: 'standard' },
+    { match: 'flash|helium|hydrogen|mini|lite', tier: 'light' }
   ],
-  avoidModels: ['argon'], // Do not assign Argon unless explicitly requested
+  avoidModels: ['argon', 'carbon', 'haiku', 'hydrogen', 'gpt-oss'], // Never assign Argon, Carbon, Haiku, retired Hydrogen, or low-capacity/128k gpt-oss
+  avoidInstances: ['claudeApi'], // Never spend pay-per-token API credits automatically; use subscriptions only
   reserveAccounts: { codex: ['GlenNeely'] },
   fallbackPricePerM: { light: 0.4, standard: 4, heavy: 12 },
   heavyKeywords: [
@@ -38,8 +45,10 @@ export const DEFAULT_POLICY = {
     'full test', 'end-to-end', 'thesis', 'proof'
   ],
   lightKeywords: [
-    'check', 'status', 'summari[sz]e', 'list', 'remind', 'triage', 'nothing new',
-    'watch', 'lookup', 'look up', 'forward', 'reply yes', 'usage', 'quota', 'inbox'
+    'check', 'status', 'summari[sz]e', 'list\\b', 'remind', 'triage', 'nothing new',
+    'watch\\b', 'lookup', 'look up', 'look into', 'look in\\b', 'search\\b', 'find\\b', 'see if\\b',
+    'scan\\b', 'cited\\b', 'citation', 'papers?\\b', 'forward\\b', 'reply yes', 'usage', 'quota',
+    'inbox', 'add\\b', 'put\\b', 'show\\b', 'open\\b', 'read\\b'
   ]
 };
 
@@ -50,7 +59,9 @@ export function loadPolicy() {
       fs.writeFileSync(POLICY_FILE, JSON.stringify(DEFAULT_POLICY, null, 2), 'utf8');
       return DEFAULT_POLICY;
     }
-    return { ...DEFAULT_POLICY, ...JSON.parse(fs.readFileSync(POLICY_FILE, 'utf8')) };
+    const loaded = JSON.parse(fs.readFileSync(POLICY_FILE, 'utf8'));
+    const avoidModels = [...new Set([...(DEFAULT_POLICY.avoidModels || []), ...(loaded.avoidModels || [])])];
+    return { ...DEFAULT_POLICY, ...loaded, avoidModels };
   } catch {
     return DEFAULT_POLICY;
   }
@@ -146,9 +157,27 @@ function priceFor(model, tier, catalog, policy) {
 export function classifyTask(text, policy = loadPolicy()) {
   const t = String(text || '');
   const lower = t.toLowerCase();
+  const tag = t.match(/(?:^|\s)#(light|standard|heavy)\b/i);
+  if (tag) return { tier: tag[1].toLowerCase(), score: null, reasons: ['explicit tier'], confident: true };
+  if (/^(?:what (?:is|does)|define)\b/i.test(t) && t.length < 100 && !/\b(and|then|why|caus\w+)\b/i.test(t)) {
+    return { tier: 'standard', score: 1, reasons: ['short explanatory question'] };
+  }
+  const engineering = /\b(debug|refactor|redesign|migrate|diagnose|prove|derive)\b|\b(?:fix|trace|investigate|reproduce)\b.{0,70}\b(?:bug|race condition|regression|crash|deadlock|memory leak|intermittent failure)\b/i;
+  const synthesis = /\b(?:reconcile|synthesi[sz]e|critically (?:evaluate|compare))\b.{0,100}\b(?:studies|papers|evidence|findings|sources)\b/i;
+  if (engineering.test(t) || synthesis.test(t)) {
+    return { tier: 'heavy', score: null, reasons: [engineering.test(t) ? 'engineering or proof' : 'research synthesis'], confident: true };
+  }
+  if (/\b(draft|rewrite|translate|compare|analy[sz]e|implement)\b/i.test(t)) {
+    return { tier: 'standard', score: 1, reasons: ['writing, analysis or implementation'] };
+  }
+  if (/^(?:(?:please|can you|could you)\s+)?(?:check (?:the |my )?(?:status|quota|inbox)|(?:list|show) (?:the |my )?(?:files|meetings|bots)|remind me)\b/i.test(t) &&
+      !/\b(and|then|implement|analy[sz]e|compare|explain)\b/i.test(t) && t.length < 160) {
+    return { tier: 'light', score: null, reasons: ['simple lookup or reminder'], confident: true };
+  }
   const reasons = [];
   let score = 1;
   if (t.length > 2500) { score += 1; reasons.push('long prompt'); }
+  else if (t.length < 120) { score -= 0.6; reasons.push('very short prompt'); }
   else if (t.length < 280) { score -= 0.5; reasons.push('short prompt'); }
   if (/```|function |class |def |import |\.py\b|\.mjs\b|\.js\b|\.ts\b/.test(t)) {
     score += 0.6;
@@ -178,16 +207,19 @@ function modelTier(model, policy) {
 
 function headroomFor(account, model) {
   const poolVals = [];
-  const labelKey = String(model.label || model.id).toLowerCase().replace(/\s*\(.*\)/, '');
+  const labelKey = String(model.label || model.id).trim().toLowerCase();
   for (const pool of account.models || []) {
-    const included = (pool.modelsIncluded || []).join(' ').toLowerCase();
-    if (included.includes(labelKey)) {
+    if ((pool.modelsIncluded || []).some((label) => label.toLowerCase() === labelKey)) {
       for (const w of pool.windows || []) {
         if (w && Number.isFinite(w.remainingPercent)) poolVals.push(w);
       }
     }
   }
   if (poolVals.length) {
+    for (const window of [account.fiveHour, account.weekly]) {
+      if (Number.isFinite(window?.remainingPercent) && (!window.modelsIncluded?.length ||
+          window.modelsIncluded.some((label) => label.toLowerCase() === labelKey))) poolVals.push(window);
+    }
     const weekly = poolVals.find((w) => /week/i.test(w.label || '')) || account.weekly || null;
     return { percent: Math.min(...poolVals.map((w) => w.remainingPercent)), weekly };
   }
@@ -213,16 +245,19 @@ function getBotSnapshot(botId) {
 
 export function getThreadContext(threadId, botId) {
   const bot = getBotSnapshot(botId);
+  const taskSnap = bot?.tasks?.find((t) => t.threadId === (threadId || bot.threadId));
+  const effectiveModelSel = taskSnap?.modelSelection || bot?.modelSelection || null;
+  const contextTokens = Number(taskSnap?.usage?.context?.tokens || 0);
   const botInfo = bot
-    ? { id: bot.id, name: bot.name, title: bot.title || '', description: bot.description || '', threadId: threadId || bot.threadId, modelSelection: bot.modelSelection || null }
+    ? { id: bot.id, name: bot.name, title: bot.title || '', description: bot.description || '', threadId: threadId || bot.threadId, modelSelection: effectiveModelSel }
     : { id: botId, name: String(botId || 'bot'), title: '', description: '', threadId, modelSelection: null };
 
   const tid = threadId || bot?.threadId;
-  if (!tid) return { botInfo, firstGoal: '', recentTurns: [] };
+  if (!tid) return { botInfo, firstGoal: '', recentTurns: [], lastTurnFailed: false, contextTokens };
 
   try {
     const dbPath = path.join(OMB_DATA_DIR, 'messages.db');
-    if (!fs.existsSync(dbPath)) return { botInfo, firstGoal: '', recentTurns: [] };
+    if (!fs.existsSync(dbPath)) return { botInfo, firstGoal: '', recentTurns: [], lastTurnFailed: false, contextTokens };
     const db = new DatabaseSync(dbPath, { open: true, readOnly: true });
     const first = db.prepare(`
       SELECT text FROM messages
@@ -230,20 +265,34 @@ export function getThreadContext(threadId, botId) {
       ORDER BY at ASC LIMIT 1
     `).get(tid);
     const recent = db.prepare(`
-      SELECT role, kind, text FROM messages
+      SELECT role, kind, text, json FROM messages
       WHERE thread_id = ? AND kind IN ('text', 'digest') AND text IS NOT NULL AND trim(text) != ''
       ORDER BY at DESC LIMIT 12
     `).all(tid);
     db.close();
 
+    let lastTurnFailed = false;
+    const lastBot = recent.find((r) => r.role === 'bot');
+    if (lastBot) {
+      try {
+        const meta = JSON.parse(lastBot.json || '{}');
+        if (meta.turnSucceeded === false) lastTurnFailed = true;
+      } catch {}
+      if (!lastTurnFailed && /\bno capacity available\b|\bquota reached\b|\brate.?limit\b|\bcontext.?length\b|\btoo many tokens\b/i.test(lastBot.text || '')) {
+        lastTurnFailed = true;
+      }
+    }
+
     const clip = (s, n) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, n);
     return {
       botInfo,
       firstGoal: first ? clip(first.text, 320) : '',
-      recentTurns: recent.reverse().map((r) => `[${r.role}/${r.kind}] ${clip(r.text, 240)}`)
+      recentTurns: recent.reverse().map((r) => `[${r.role}/${r.kind}] ${clip(r.text, 240)}`),
+      lastTurnFailed,
+      contextTokens
     };
   } catch {
-    return { botInfo, firstGoal: '', recentTurns: [] };
+    return { botInfo, firstGoal: '', recentTurns: [], lastTurnFailed: false, contextTokens };
   }
 }
 
@@ -263,7 +312,7 @@ function listAntigravityTokens() {
   return out;
 }
 
-async function getAccessTokenForFile(tokenFile) {
+async function getAccessTokenForFile(tokenFile, signal) {
   const cached = oauthCache.get(tokenFile);
   if (cached && cached.expiresAt > Date.now() + 60_000) return cached;
   const creds = JSON.parse(fs.readFileSync(tokenFile, 'utf8'));
@@ -275,7 +324,7 @@ async function getAccessTokenForFile(tokenFile) {
       client_secret: creds.client_secret,
       refresh_token: creds.refresh_token
     }),
-    signal: AbortSignal.timeout(3000)
+    signal
   });
   if (!res.ok) throw new Error(`OAuth HTTP ${res.status}`);
   const tok = await res.json();
@@ -290,13 +339,15 @@ async function getAccessTokenForFile(tokenFile) {
 }
 
 export async function aiJudgeTask({ botInfo, firstGoal, recentTurns, prompt }) {
+  const signal = AbortSignal.timeout(1500);
+  if (geminiBlocked() || disabledHubAccounts(HUB_ACCOUNT_POLICY_FILE).some(id => /^antigravity/i.test(id))) return null;
   const tokens = listAntigravityTokens();
   if (!tokens.length) return null;
 
   const sysPrompt = [
     'You are a fast model-tier router for an AI agent hub. Choose the lowest tier that will succeed cleanly:',
-    '- "light": quick inbox/calendar checks, simple lookups, status updates, short replies, reminders, summarizing short text.',
-    '- "standard": normal writing, multi-step web/form tasks, moderate analysis, drafting emails/reports, standard scripts.',
+    '- "light": searching/scanning local files, papers, citations, or spreadsheets; finding names/references; adding items to a list/table; quick inbox/calendar checks; simple lookups; status updates; short replies; reminders; summarizing text.',
+    '- "standard": normal writing/drafting emails or reports, multi-step web/form automation, moderate data analysis, standard scripts or small code edits.',
     '- "heavy": complex coding/debugging/refactoring, multi-file engineering, test regressions, mathematical proofs, deep thesis/research synthesis.',
     'Use the thread history (especially the original goal and recent turns) so short follow-ups like "do the next part" inherit the true task difficulty.',
     'Reply ONLY with JSON: {"tier":"light|standard|heavy","reason":"<=10 words"}.'
@@ -312,7 +363,8 @@ export async function aiJudgeTask({ botInfo, firstGoal, recentTurns, prompt }) {
 
   for (const tf of tokens) {
     try {
-      const auth = await getAccessTokenForFile(tf);
+      if (signal.aborted) break;
+      const auth = await getAccessTokenForFile(tf, signal);
       const res = await fetch('https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent', {
         method: 'POST',
         headers: {
@@ -328,7 +380,7 @@ export async function aiJudgeTask({ botInfo, firstGoal, recentTurns, prompt }) {
             generationConfig: { temperature: 0, maxOutputTokens: 120, responseMimeType: 'application/json' }
           }
         }),
-        signal: AbortSignal.timeout(4000)
+        signal
       });
       if (!res.ok) continue;
       const data = await res.json();
@@ -350,42 +402,96 @@ export async function aiJudgeTask({ botInfo, firstGoal, recentTurns, prompt }) {
 // -----------------------------------------------------------------------------
 // Core Routing Engine
 // -----------------------------------------------------------------------------
-export async function routeTask({ text, botName, tier: forcedTier, allowances, catalog, policy } = {}) {
-  policy = policy || loadPolicy();
-  catalog = catalog || (await loadCatalog());
-  if (!allowances) {
-    const res = await fetch(`${HUB}/api/hub/allowances`, { signal: AbortSignal.timeout(15000) });
-    allowances = await res.json();
+let pricingRefresh;
+function cachedCatalog() {
+  let catalog;
+  try { catalog = JSON.parse(fs.readFileSync(CATALOG_FILE, 'utf8')); } catch {}
+  if (!pricingRefresh && !(Date.now() - catalog?.fetchedAt < CATALOG_TTL_MS)) {
+    pricingRefresh = loadCatalog(true).finally(() => { pricingRefresh = null; });
   }
+  return catalog || { models: {} };
+}
+
+async function currentAllowances() {
+  try {
+    const res = await fetch(HUB + '/api/hub/allowances', { signal: AbortSignal.timeout(2200) });
+    if (!res.ok) throw new Error('Quota check returned HTTP ' + res.status);
+    return await res.json();
+  } catch (error) {
+    let cached;
+    try { cached = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'allowances-cache.json'), 'utf8')); } catch {}
+    if (cached?.observedAt && Date.now() - cached.observedAt < 120000) return cached;
+    throw error;
+  }
+}
+
+export async function routeTask({ text, botName, tier: forcedTier, allowances, catalog, policy, contextTokens = 0, current, retry = false, continueChat = false } = {}) {
+  policy = policy || loadPolicy();
+  catalog ||= cachedCatalog();
+  allowances ||= await currentAllowances();
   const cls = forcedTier ? { tier: forcedTier, score: null, reasons: ['forced tier'] } : classifyTask(text, policy);
   const need = TIER[cls.tier];
   const candidates = [];
 
+  const disabledAccounts = new Set(disabledHubAccounts(HUB_ACCOUNT_POLICY_FILE));
   for (const acct of allowances.accounts || []) {
-    if (acct.authenticated === false) continue;
+    if (disabledAccounts.has(acct.instanceId)) continue;
+    if (allowances.stale || acct.instanceObserved === false || acct.authenticated !== true || acct.enabled === false ||
+        (acct.providerState && acct.providerState !== 'available')) continue;
+    if (/sign in again|not (?:signed in|authenticated)|unauthenticated|invalid_grant|token.{0,24}expired/i.test([acct.error, acct.aiTestError].join(' '))) continue;
+    if ((policy.avoidInstances || []).includes(acct.instanceId) || acct.access === 'api') continue;
+    if (geminiBlocked() && (acct.driver === 'antigravity' || isGeminiSel(acct.instanceId, ''))) continue;
     const key = `${acct.displayName} ${acct.instanceId} ${acct.email || ''}`.toLowerCase();
     let reserved = false;
     for (const [who, bots] of Object.entries(policy.reserveAccounts || {})) {
-      if (key.includes(who.toLowerCase()) && botName && !bots.map((b) => b.toLowerCase()).includes(String(botName).toLowerCase())) {
+      if (key.includes(who.toLowerCase()) && !bots.map((b) => b.toLowerCase()).includes(String(botName || '').toLowerCase())) {
         reserved = true;
       }
     }
     if (reserved) continue;
 
     for (const m of acct.availableModels || []) {
-      if (policy.avoidModels.some((a) => `${m.id} ${m.label}`.toLowerCase().includes(a))) continue;
+      if (geminiBlocked() && isGeminiSel('', `${m.id} ${m.label}`)) continue;
+      if (m.id === 'gemini-pro-orchestrator' || policy.avoidModels.some((a) => `${m.id} ${m.label}`.toLowerCase().includes(a))) continue;
+      if (contextTokens > 0) {
+        const catHit = catalog.models?.[slug(m.id)] || catalog.models?.[slug(m.label)];
+        if (catHit?.ctx && catHit.ctx < contextTokens + Math.max(4096, Math.ceil(String(text || '').length / 3))) continue;
+      }
       const mt = modelTier(m, policy);
-      if (TIER[mt] < need) continue;
+      // Light tasks -> any tier; Standard -> standard/heavy; Heavy -> standard (e.g. Sonnet) or heavy (only pure light/mini models excluded)
+      if (need === TIER.standard && TIER[mt] < TIER.standard) continue;
+      if (need === TIER.heavy && TIER[mt] < TIER.standard) continue;
       const hr = headroomFor(acct, m);
       if (hr.percent < policy.minHeadroomPercent) continue;
+      // Use-it-or-lose-it: quota that resets within 36h with >=25% left is wasted if unused.
+      const expiringSoon = !!(hr.weekly && hr.weekly.hoursUntilReset != null &&
+        hr.weekly.hoursUntilReset <= 36 && hr.weekly.remainingPercent >= 25);
       const price = priceFor(m, mt, catalog, policy);
 
+      // Score driven by Moji's 3 parameters: (1) Allowance %, (2) Reset time, (3) Online $/1M Price
       let score = hr.percent;
-      score -= (TIER[mt] - need) * 25;
-      score -= Math.log10(price.perM + 1) * 14;
-      if (hr.weekly && hr.weekly.hoursUntilReset != null && hr.weekly.hoursUntilReset < 24 && hr.weekly.remainingPercent > 30) {
-        score += 15;
+      if (acct.aiTest === 'failed') score -= 25;
+      if (acct.aiTest === 'passed') score += 8;
+      if (current?.instanceId === acct.instanceId && current.model === m.id) score += 4;
+
+      // 2. Reset time: boost expiring 5h/weekly quotas ("use it or lose it"), pace long-resetting low pools
+      const fiveH = acct.fiveHour;
+      if (fiveH && fiveH.hoursUntilReset != null && fiveH.hoursUntilReset <= 3 && fiveH.remainingPercent >= 25) {
+        score += 12;
       }
+      if (hr.weekly && hr.weekly.hoursUntilReset != null) {
+        if (hr.weekly.hoursUntilReset <= 36 && hr.weekly.remainingPercent >= 25) {
+          score += 18;
+        } else if (hr.weekly.hoursUntilReset > 96 && hr.weekly.remainingPercent < 55) {
+          score -= 10;
+        }
+      }
+
+      // 3. Price: stronger cost sensitivity on light/standard tasks, gentler on heavy tasks so affordable Sonnet beats pricey Opus
+      const priceWeight = need === TIER.light ? 24 : need === TIER.standard ? 16 : 10;
+      score -= Math.log10(price.perM + 1) * priceWeight;
+      // Small quality tie-breaker on heavy tasks only if allowance & price are close
+      if (need === TIER.heavy && mt === 'heavy') score += 4;
 
       candidates.push({
         account: acct.displayName,
@@ -394,15 +500,27 @@ export async function routeTask({ text, botName, tier: forcedTier, allowances, c
         model: m.id,
         modelLabel: m.label,
         modelTier: mt,
+        replyTest: acct.aiTest || null,
         headroomPercent: Number(hr.percent.toFixed(1)),
         pricePerMTokens: Number(price.perM.toFixed(3)),
         priceSource: price.source,
-        score: Number(score.toFixed(1))
+        score: Number(score.toFixed(1)),
+        expiringSoon,
+        // A bigger-than-needed model on expiring quota beats a right-sized model on quota that would be saved
+        useBeforeReset: expiringSoon && TIER[mt] >= need
       });
     }
   }
 
-  candidates.sort((a, b) => b.score - a.score);
+  const sameModel = (c) => c.instanceId === current?.instanceId && c.model === current?.model;
+  const keepCurrent = (c) => continueChat && !retry && sameModel(c) && c.replyTest !== 'failed';
+  const tierDistance = (c) => Math.abs(need - TIER[c.modelTier]);
+  candidates.sort((a, b) =>
+    (retry ? Number(sameModel(a)) - Number(sameModel(b)) : 0) ||
+    Number(b.useBeforeReset) - Number(a.useBeforeReset) ||
+    tierDistance(a) - tierDistance(b) ||
+    Number(a.replyTest === 'failed') - Number(b.replyTest === 'failed') ||
+    Number(keepCurrent(b)) - Number(keepCurrent(a)) || b.score - a.score);
   return {
     ok: candidates.length > 0,
     classification: cls,
@@ -413,7 +531,7 @@ export async function routeTask({ text, botName, tier: forcedTier, allowances, c
       ageHours: catalog.fetchedAt ? Number(((Date.now() - catalog.fetchedAt) / 3600000).toFixed(1)) : null,
       models: Object.keys(catalog.models || {}).length
     },
-    note: candidates.length ? undefined : 'No account has enough headroom for this tier; wait for a reset or lower the tier.'
+    note: candidates.length ? undefined : 'No eligible account and model for the requested tier, context and quota.'
   };
 }
 
@@ -457,60 +575,47 @@ export async function autoRouteMessage({ botId, threadId, text, allowances } = {
   const ctx = getThreadContext(threadId, botId);
   const botName = ctx.botInfo.name;
 
-  // 1. Scheduled routines: keep on light without burning AI judge
-  const isRoutine = /^\[Scheduled routine\b/i.test(prompt) || /Trigger id:/i.test(prompt);
-  // 2. Short confirmations: keep current model (0 extra tokens) unless current account is low
-  const isQuickAck = prompt.length <= 40 && QUICK_ACK_RE.test(prompt);
-
-  if (isQuickAck) {
-    // Only check if current account is healthy (using cached allowances if available)
-    if (allowances && ctx.botInfo.modelSelection?.instanceId) {
-      const curAcct = (allowances.accounts || []).find((a) => a.instanceId === ctx.botInfo.modelSelection.instanceId);
-      const curMin = curAcct ? Math.min(...[curAcct.fiveHour?.remainingPercent, curAcct.weekly?.remainingPercent].filter(Number.isFinite)) : 100;
-      if (curMin >= loadPolicy().minHeadroomPercent) {
-        return { skipped: true, reason: 'quick confirmation (kept current model)' };
-      }
-    } else {
-      return { skipped: true, reason: 'quick confirmation (kept current model)' };
-    }
+  const policy = loadPolicy();
+  const current = ctx.botInfo.modelSelection;
+  const explicit = prompt.match(/(?:^|\s)#(light|standard|heavy)\b/i);
+  const continuation = QUICK_ACK_RE.test(prompt) || /^(?:do (?:it|that|the next (?:part|step))|keep going|try again|same (?:thing|error)|still (?:broken|fails?|failing))[.!?\s]*$/i.test(prompt);
+  const retry = ctx.lastTurnFailed && continuation;
+  const history = [...ctx.recentTurns].reverse().find((line) =>
+    line.startsWith('[user/') && !QUICK_ACK_RE.test(line.replace(/^\[[^\]]+\]\s*/, '')));
+  const previousTask = history?.replace(/^\[[^\]]+\]\s*/, '') || ctx.firstGoal;
+  const fallback = classifyTask(continuation && previousTask ? previousTask : prompt, policy);
+  const currentTier = current?.model && modelTier({ id: current.model, label: current.model }, policy);
+  let decided;
+  if (explicit) {
+    decided = { tier: explicit[1].toLowerCase(), reason: 'requested tier', judge: 'override' };
+  } else if (continuation && currentTier) {
+    decided = { tier: retry && TIER[fallback.tier] > TIER[currentTier] ? fallback.tier : currentTier,
+      reason: retry ? 'retry after failed turn' : 'continue this chat', judge: 'thread' };
+  } else if (fallback.confident || /^\[Scheduled routine\b/i.test(prompt)) {
+    decided = { tier: fallback.tier, reason: fallback.reasons.join(', '), judge: 'local' };
   }
-
-  let decided = null;
-  if (isRoutine) {
-    decided = { tier: 'light', reason: 'scheduled routine', judge: 'bypass:routine' };
-  } else if (/#heavy\b/i.test(prompt)) {
-    decided = { tier: 'heavy', reason: 'explicit #heavy tag', judge: 'override' };
-  } else if (/#light\b/i.test(prompt)) {
-    decided = { tier: 'light', reason: 'explicit #light tag', judge: 'override' };
-  } else if (/#standard\b/i.test(prompt)) {
-    decided = { tier: 'standard', reason: 'explicit #standard tag', judge: 'override' };
-  } else {
-    decided = await aiJudgeTask({
-      botInfo: ctx.botInfo,
-      firstGoal: ctx.firstGoal,
-      recentTurns: ctx.recentTurns,
-      prompt
-    });
-  }
-
+  const [availability, judgment] = await Promise.all([
+    allowances || currentAllowances(),
+    decided || aiJudgeTask({ ...ctx, prompt })
+  ]);
+  decided = judgment || { tier: fallback.tier, reason: fallback.reasons.join(', ') || 'normal task', judge: 'local' };
   const routed = await routeTask({
-    text: prompt,
-    botName,
-    tier: decided?.tier,
-    allowances
+    text: prompt, botName, tier: decided.tier, allowances: availability, policy,
+    contextTokens: ctx.contextTokens, current, retry, continueChat: continuation
   });
-
-  if (!routed.ok || !routed.recommendation) {
-    return { skipped: true, reason: routed.note || 'no eligible route' };
-  }
-
+  if (!routed.ok) return { skipped: true, reason: routed.note };
   const rec = routed.recommendation;
-  const curSel = ctx.botInfo.modelSelection;
-  const alreadyOnTarget = curSel && curSel.instanceId === rec.instanceId && curSel.model === rec.model;
-
-  let applied = { ok: true, unchanged: true };
+  const alreadyOnTarget = current?.instanceId === rec.instanceId && current?.model === rec.model;
   if (!alreadyOnTarget) {
-    applied = await applyRoute(ctx.botInfo.id, rec, ctx.botInfo.threadId);
+    const tid = ctx.botInfo.threadId;
+    if (!tid) return { skipped: true, reason: 'chat not found' };
+    const target = HUB + '/api/bots/' + encodeURIComponent(ctx.botInfo.id) + '/tasks/' + encodeURIComponent(tid);
+    const res = await fetch(target, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ modelSelection: { instanceId: rec.instanceId, model: rec.model }, updateBotDefault: false, requireAvailableModel: true }),
+      signal: AbortSignal.timeout(2500)
+    });
+    if (!res.ok) return { skipped: true, reason: 'chat model switch returned HTTP ' + res.status };
   }
 
   const summary = {
@@ -525,7 +630,7 @@ export async function autoRouteMessage({ botId, threadId, text, allowances } = {
     modelLabel: rec.modelLabel,
     headroomPercent: rec.headroomPercent,
     pricePerMTokens: rec.pricePerMTokens,
-    switched: !alreadyOnTarget && !!applied?.ok,
+    switched: !alreadyOnTarget,
     ms: Date.now() - t0
   };
   recordRoute(summary);

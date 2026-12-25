@@ -31,6 +31,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
   padding: calc(6px + env(safe-area-inset-top)) 8px 6px; display: flex; gap: 6px; align-items: center; }
 .ib { flex: none; width: 38px; height: 38px; border: 0; border-radius: 10px; background: var(--chip); font-size: 17px; display: grid; place-items: center; }
 .ib:active { filter: brightness(.9); }
+a.ib { text-decoration: none; color: inherit; }
+.ib.home { background: var(--accent); color: #fff; }
 .url { flex: 1; min-width: 0; }
 .url input { width: 100%; height: 38px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); padding: 0 10px; font-size: 15px; }
 .progress { position: absolute; left: 0; bottom: -1px; height: 2px; width: 0; background: var(--accent); transition: width .3s; }
@@ -63,6 +65,9 @@ details.links .a { padding: 9px 12px; border-top: 1px solid var(--line); }
   width: 100%; min-height: 46px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); padding: 10px 12px; font-size: 16px; }
 .field textarea { min-height: 90px; resize: vertical; }
 .field.dirty input, .field.dirty select, .field.dirty textarea { border-color: var(--accent); }
+.field.autofilled input { border-color: #2fa37a; background: rgba(47,163,122,.08); }
+.field.autofilled input::placeholder { color: #2fa37a; opacity: 1; }
+.afnote { font-size: 12px; color: #2fa37a; margin-top: 4px; }
 .check { display: flex; align-items: center; gap: 10px; padding: 8px 0; }
 .check input { width: 22px; height: 22px; accent-color: var(--accent); }
 .frame { margin: 10px 0; padding: 12px; border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); font-size: 14px; }
@@ -85,12 +90,24 @@ details.links .a { padding: 9px 12px; border-top: 1px solid var(--line); }
 .tab { display: block; width: 100%; text-align: left; border: 1px solid var(--line); background: var(--bg); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; }
 .tab.cur { border-color: var(--accent); }
 .tab small { display: block; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.shotwrap { position: relative; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #000; }
-.shotwrap img { display: block; width: 100%; height: auto; touch-action: manipulation; }
-.dot { position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50%; border: 2px solid var(--accent); pointer-events: none; animation: ping .5s ease-out forwards; }
-@keyframes ping { from { transform: scale(.4); opacity: 1 } to { transform: scale(1.6); opacity: 0 } }
-.shotbar { display: flex; gap: 6px; margin-top: 8px; }
-.shotbar input { flex: 1; min-width: 0; height: 42px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); padding: 0 10px; font-size: 16px; }
+/* Screen view: live picture of the PC page + trackpad pointer */
+.screen { position: fixed; inset: 0; z-index: 55; background: #0b0d12; color: #e9ecf1; display: none; flex-direction: column; }
+.screen.show { display: flex; }
+.sbar { display: flex; gap: 6px; align-items: center; padding: calc(6px + env(safe-area-inset-top)) 8px 6px; background: #151922; }
+.sbar .ib { background: #262c38; color: #e9ecf1; }
+.sbar .ib.on { background: var(--accent); color: #fff; }
+.sbar .grow { flex: 1; min-width: 0; font-size: 13px; color: #98a0ad; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sview { position: relative; flex: 1; min-height: 0; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.sview img { position: absolute; left: 0; top: 0; width: 100%; height: auto; pointer-events: none; transform-origin: 0 0; }
+.cursor { position: absolute; left: 0; top: 0; width: 22px; height: 22px; pointer-events: none; z-index: 2; transform-origin: 0 0; filter: drop-shadow(0 1px 2px rgba(0,0,0,.6)); }
+.cursor svg { display: block; }
+.cursor.click::after { content: ''; position: absolute; left: -14px; top: -14px; width: 28px; height: 28px; border-radius: 50%; border: 2px solid #5b8cff; animation: ping .45s ease-out forwards; }
+@keyframes ping { from { transform: scale(.4); opacity: 1 } to { transform: scale(1.5); opacity: 0 } }
+.skeys { display: none; gap: 6px; padding: 8px; background: #151922; flex-wrap: wrap; }
+.skeys.show { display: flex; }
+.skeys input { flex: 1 1 100%; height: 42px; border: 1px solid #2a2f3a; border-radius: 10px; background: #0b0d12; color: #e9ecf1; padding: 0 10px; font-size: 16px; }
+.skeys .btn { flex: 1; text-align: center; background: #262c38; color: #e9ecf1; border-color: #2a2f3a; padding: 8px 4px; }
+.shint { padding: 6px 10px calc(6px + env(safe-area-inset-bottom)); font-size: 12px; color: #98a0ad; background: #151922; text-align: center; }
 .hint { color: var(--muted); font-size: 13px; margin: 6px 2px; }
 .toast { position: fixed; left: 50%; bottom: calc(90px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 60; background: #222; color: #fff; padding: 10px 14px; border-radius: 10px; font-size: 14px; max-width: 90vw; display: none; }
 .toast.show { display: block; }
@@ -98,11 +115,12 @@ details.links .a { padding: 9px 12px; border-top: 1px solid var(--line); }
 </head>
 <body>
 <div class="bar" id="bar">
+  <a class="ib home" id="homeBtn" href="/" aria-label="Back to bots" title="Back to bots">🤖</a>
   <button class="ib" id="backBtn" aria-label="Back">‹</button>
   <form class="url" id="urlForm"><input id="url" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Search or URL" enterkeyhint="go"></form>
   <button class="ib" id="reloadBtn" aria-label="Reload">⟳</button>
   <button class="ib" id="tabsBtn" aria-label="Tabs">⧉</button>
-  <button class="ib" id="shotBtn" aria-label="Screen view">📷</button>
+  <button class="ib" id="shotBtn" aria-label="Screen view with mouse pointer" title="Screen view (mouse pointer)">🖱</button>
   <div class="progress"></div>
 </div>
 <div class="title" id="title">Connecting to your PC browser…</div>
@@ -120,13 +138,27 @@ details.links .a { padding: 9px 12px; border-top: 1px solid var(--line); }
   <button class="btn" id="newTabBtn" style="width:100%;text-align:center">+ New tab</button>
 </div></div>
 
-<div class="sheet" id="shotSheet"><div class="panel">
-  <h3 style="display:flex;justify-content:space-between;align-items:center">Screen view
-    <span><label class="hint" style="margin-right:8px"><input type="checkbox" id="liveChk"> live</label><button class="ib" id="shotClose" aria-label="Close" style="display:inline-grid">✕</button></span></h3>
-  <div class="shotwrap" id="shotWrap"><img id="shotImg" alt="Screenshot of the PC browser"></div>
-  <div class="hint">Tap the picture to click there on the PC. Use this for captchas, maps and anything that isn't text.</div>
-  <form class="shotbar" id="shotType"><input id="shotText" placeholder="Type into the focused box" autocomplete="off" enterkeyhint="send"><button class="btn primary" type="submit">Send ⏎</button></form>
-</div></div>
+<div class="screen" id="screen">
+  <div class="sbar">
+    <button class="ib" id="sClose" aria-label="Close screen view" title="Back to Lite view">✕</button>
+    <div class="grow" id="sTitle">PC screen</div>
+    <button class="ib" id="sZoom" aria-label="Zoom" title="Zoom (follows the pointer)">1×</button>
+    <button class="ib on" id="sMode" aria-label="Pointer mode" title="Trackpad: drag moves the pointer. Direct: tap where you want to click">🖱</button>
+    <button class="ib" id="sKbd" aria-label="Keyboard" title="Type on the PC">⌨</button>
+  </div>
+  <div class="sview" id="sView">
+    <img id="sImg" alt="Live picture of the PC browser">
+    <div class="cursor" id="sCursor"><svg width="22" height="22" viewBox="0 0 22 22"><path d="M2 1 L2 18 L6.5 13.8 L9.6 20.6 L12.6 19.3 L9.6 12.6 L15.6 12.6 Z" fill="#fff" stroke="#111" stroke-width="1.4" stroke-linejoin="round"/></svg></div>
+  </div>
+  <form class="skeys" id="sKeys">
+    <input id="sText" placeholder="Type, then Send (goes where the PC cursor is)" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send">
+    <button class="btn primary" type="submit">Send</button>
+    <button class="btn" type="button" data-key="Enter">⏎ Enter</button>
+    <button class="btn" type="button" data-key="Backspace">⌫</button>
+    <button class="btn" type="button" data-key="Tab">Tab</button>
+  </form>
+  <div class="shint" id="sHint">Drag to move the pointer · tap to click · double-tap = double-click · two fingers to scroll</div>
+</div>
 
 <div class="toast" id="toast"></div>
 
@@ -242,7 +274,7 @@ details.links .a { padding: 9px 12px; border-top: 1px solid var(--line); }
       else if (it.k === 'hr') page.append(h('hr', { class: 'hr' }));
       else if (it.k === 'frame') page.append(h('div', { class: 'frame' },
         h('div', { text: '▣ ' + it.t + (it.host ? ' (' + it.host + ')' : '') + ' — this box can’t be read as text (captcha, payment or sign-in widget).' }),
-        h('button', { class: 'btn', text: '📷 Open screen view', onclick: openShot })));
+        h('button', { class: 'btn', text: '🖱 Open screen view', onclick: openShot })));
       i++;
     }
     if (!items.length) page.append(h('div', { class: 'empty', text: 'This page has no readable text. Use 📷 Screen view.' }));
@@ -298,6 +330,11 @@ details.links .a { padding: 9px 12px; border-top: 1px solid var(--line); }
         onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); input.blur(); markDirty(it, wrap, input.value); sendFields({ enter: true }); } }
       });
       input.value = it.val || '';
+      if (it.af && !it.val) {
+        input.placeholder = '🔑 filled by Chrome';
+        wrap.classList.add('autofilled');
+        setTimeout(() => wrap.append(h('div', { class: 'afnote', text: 'Chrome filled this in on the PC. Just tap the log-in button.' })));
+      }
     }
     if (it.type === 'password') {
       const eye = h('button', { class: 'ib', type: 'button', 'aria-label': 'Show password', text: '👁', onclick: () => { input.type = input.type === 'password' ? 'text' : 'password'; } });
@@ -316,7 +353,6 @@ details.links .a { padding: 9px 12px; border-top: 1px solid var(--line); }
       const s = await api('/api/hub/lite/act', { tabId, gen: snap ? snap.gen : 0, ...body });
       render(s);
       if (s.note) toast(s.note);
-      if ($('shotSheet').classList.contains('show')) refreshShot();
     } catch (e) {
       toast('⚠ ' + e.message);
       if (!keepDirty) dirty.clear(), updateSendBar();
@@ -367,34 +403,167 @@ details.links .a { padding: 9px 12px; border-top: 1px solid var(--line); }
     await load();
   }
 
-  // ---------- screen view (fallback) ----------
-  let shotLoading = false;
-  function refreshShot() {
-    if (shotLoading) return;
-    shotLoading = true;
-    const img = $('shotImg');
-    const next = new Image();
-    next.onload = () => { img.src = next.src; shotLoading = false; if ($('liveChk').checked && $('shotSheet').classList.contains('show')) setTimeout(refreshShot, 700); };
-    next.onerror = () => { shotLoading = false; };
-    next.src = '/api/hub/lite/shot?q=50&tab=' + encodeURIComponent(tabId) + '&t=' + Date.now();
+  // ---------- screen view: live picture + trackpad pointer ----------
+  // The pointer lives in page fractions (fx, fy: 0..1 of the PC's visible page). The phone only
+  // draws it; a tap sends one click at the pointer straight into Chrome on the PC.
+  const scr = { open: false, mode: store.get('liteScrMode') || 'trackpad', zoom: Number(store.get('liteScrZoom')) || 2, fx: 0.5, fy: 0.4,
+    nw: 0, nh: 0, ox: 0, oy: 0, dw: 0, dh: 0, loopId: 0 };
+  let sendQ = Promise.resolve();
+  function sendPointer(body) {
+    sendQ = sendQ.then(() => api('/api/hub/lite/pointer', { tabId, ...body })).catch((e) => toast('⚠ ' + e.message));
+    return sendQ;
   }
-  function openShot() { $('shotSheet').classList.add('show'); refreshShot(); }
-  $('shotImg').addEventListener('click', async (e) => {
-    const r = e.target.getBoundingClientRect();
-    const fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
-    const dot = h('div', { class: 'dot' });
-    dot.style.left = (fx * 100) + '%'; dot.style.top = (fy * 100) + '%';
-    $('shotWrap').append(dot); setTimeout(() => dot.remove(), 600);
-    await act({ type: 'tap', fx, fy });
-  });
-  $('shotType').addEventListener('submit', async (e) => {
+  function layoutScreen() {
+    const v = $('sView'), W = v.clientWidth, H = v.clientHeight;
+    if (!scr.nw || !W) return;
+    const s0 = Math.min(W / scr.nw, H / scr.nh);
+    scr.dw = scr.nw * s0 * scr.zoom; scr.dh = scr.nh * s0 * scr.zoom;
+    const place = (size, view, f) => size <= view ? (view - size) / 2 : Math.max(view - size, Math.min(0, view / 2 - f * size));
+    scr.ox = place(scr.dw, W, scr.fx); scr.oy = place(scr.dh, H, scr.fy);
+    const img = $('sImg');
+    img.style.width = scr.dw + 'px'; img.style.height = scr.dh + 'px';
+    img.style.transform = 'translate(' + scr.ox + 'px,' + scr.oy + 'px)';
+    $('sCursor').style.transform = 'translate(' + (scr.ox + scr.fx * scr.dw) + 'px,' + (scr.oy + scr.fy * scr.dh) + 'px)';
+  }
+  async function screenLoop(id) {
+    while (scr.open && scr.loopId === id) {
+      const t0 = Date.now();
+      try {
+        const v = $('sView');
+        const w = Math.round(Math.min(1600, Math.max(320, v.clientWidth * (window.devicePixelRatio || 1) * scr.zoom)));
+        const next = new Image();
+        await new Promise((ok, bad) => {
+          next.onload = ok; next.onerror = bad;
+          next.src = '/api/hub/lite/shot?q=45&w=' + w + '&tab=' + encodeURIComponent(tabId) + '&t=' + t0;
+        });
+        if (!scr.open || scr.loopId !== id) break;
+        $('sImg').src = next.src;
+        scr.nw = next.naturalWidth; scr.nh = next.naturalHeight;
+        layoutScreen();
+        $('sTitle').textContent = (snap && (snap.title || snap.url)) || 'PC screen';
+      } catch {
+        $('sTitle').textContent = 'Reconnecting to the PC…';
+        await new Promise((r) => setTimeout(r, 1200));
+      }
+      const wait = 150 - (Date.now() - t0);
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    }
+  }
+  function openShot() {
+    if (scr.open) return;
+    scr.open = true;
+    $('screen').classList.add('show');
+    if (!history.state || !history.state.screen) history.pushState({ screen: 1 }, '', '#screen');
+    syncModeUi();
+    screenLoop(++scr.loopId);
+  }
+  function closeShot() {
+    scr.open = false;
+    $('screen').classList.remove('show');
+    $('sKeys').classList.remove('show');
+    load({ quiet: true });
+  }
+  window.addEventListener('popstate', () => { if (scr.open && !(history.state && history.state.screen)) closeShot(); });
+  $('sClose').onclick = () => { if (history.state && history.state.screen) history.back(); else closeShot(); };
+  function syncModeUi() {
+    const tp = scr.mode === 'trackpad';
+    $('sMode').textContent = tp ? '🖱' : '👆';
+    $('sMode').classList.toggle('on', tp);
+    $('sCursor').style.display = tp ? '' : 'none';
+    $('sHint').textContent = tp
+      ? 'Drag to move the pointer · tap to click · double-tap = double-click · two fingers to scroll'
+      : 'Tap exactly where you want to click · drag to scroll';
+  }
+  $('sMode').onclick = () => { scr.mode = scr.mode === 'trackpad' ? 'direct' : 'trackpad'; store.set('liteScrMode', scr.mode); syncModeUi(); };
+  $('sZoom').onclick = () => { scr.zoom = scr.zoom >= 3 ? 1 : scr.zoom + 1; store.set('liteScrZoom', String(scr.zoom)); $('sZoom').textContent = scr.zoom + '×'; layoutScreen(); };
+  $('sZoom').textContent = scr.zoom + '×';
+  $('sKbd').onclick = () => {
+    const k = $('sKeys'); k.classList.toggle('show');
+    $('sKbd').classList.toggle('on', k.classList.contains('show'));
+    if (k.classList.contains('show')) $('sText').focus();
+    setTimeout(layoutScreen, 300);
+  };
+  $('sKeys').addEventListener('submit', (e) => {
     e.preventDefault();
-    const text = $('shotText').value;
-    $('shotText').value = '';
-    await act({ type: 'type', text, enter: true });
+    const t = $('sText').value;
+    $('sText').value = '';
+    if (t) sendPointer({ type: 'text', text: t });
   });
-  $('shotClose').onclick = () => { $('shotSheet').classList.remove('show'); $('liveChk').checked = false; };
-  $('liveChk').onchange = () => { if ($('liveChk').checked) refreshShot(); };
+  for (const b of $('sKeys').querySelectorAll('[data-key]')) b.onclick = () => sendPointer({ type: 'key', key: b.dataset.key });
+  window.addEventListener('resize', () => { if (scr.open) layoutScreen(); });
+
+  // Touch handling (pointer events cover touch and mouse)
+  const touches = new Map();
+  let g = null;               // current gesture
+  let lastTap = { t: 0, fx: 0, fy: 0 };
+  let moveTimer = null, wheel = { dx: 0, dy: 0, timer: null };
+  const clamp01 = (n) => Math.max(0, Math.min(1, n));
+  function pulse() { const c = $('sCursor'); c.classList.remove('click'); void c.offsetWidth; c.classList.add('click'); }
+  function queueWheel(dx, dy) {
+    wheel.dx += dx; wheel.dy += dy;
+    if (wheel.timer) return;
+    wheel.timer = setTimeout(() => {
+      const b = { type: 'wheel', fx: scr.fx, fy: scr.fy, dx: Math.round(wheel.dx), dy: Math.round(wheel.dy) };
+      wheel.dx = wheel.dy = 0; wheel.timer = null;
+      if (b.dx || b.dy) sendPointer(b);
+    }, 90);
+  }
+  function mid() { const p = [...touches.values()]; return { x: (p[0].x + p[1].x) / 2, y: (p[0].y + p[1].y) / 2 }; }
+  const view = $('sView');
+  view.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    view.setPointerCapture(e.pointerId);
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (touches.size === 1) g = { sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY, t0: performance.now(), moved: false, multi: false };
+    else if (touches.size === 2 && g) { g.multi = true; g.mid = mid(); }
+  });
+  view.addEventListener('pointermove', (e) => {
+    if (!touches.has(e.pointerId) || !g) return;
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (touches.size >= 2) {
+      const m = mid();
+      queueWheel(-(m.x - g.mid.x) * 2.5, -(m.y - g.mid.y) * 2.5);
+      g.mid = m;
+      return;
+    }
+    if (g.multi) return;
+    const dx = e.clientX - g.lx, dy = e.clientY - g.ly;
+    g.lx = e.clientX; g.ly = e.clientY;
+    if (Math.hypot(e.clientX - g.sx, e.clientY - g.sy) > 8) g.moved = true;
+    if (scr.mode === 'trackpad') {
+      if (!scr.dw) return;
+      const speed = 1.5;
+      scr.fx = clamp01(scr.fx + dx * speed / scr.dw);
+      scr.fy = clamp01(scr.fy + dy * speed / scr.dh);
+      layoutScreen();
+      if (!moveTimer) moveTimer = setTimeout(() => { moveTimer = null; sendPointer({ type: 'move', fx: scr.fx, fy: scr.fy }); }, 160);
+    } else if (g.moved) {
+      queueWheel(-dx * 2.5, -dy * 2.5);
+    }
+  });
+  function endTouch(e, cancelled) {
+    if (!touches.has(e.pointerId)) return;
+    touches.delete(e.pointerId);
+    if (touches.size > 0 || !g) return;
+    const gesture = g; g = null;
+    if (cancelled || gesture.multi || gesture.moved || performance.now() - gesture.t0 > 600) return;
+    if (scr.mode === 'direct') {
+      if (!scr.dw) return;
+      const r = view.getBoundingClientRect();
+      const fx = (e.clientX - r.left - scr.ox) / scr.dw, fy = (e.clientY - r.top - scr.oy) / scr.dh;
+      if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return;
+      scr.fx = fx; scr.fy = fy;
+      layoutScreen();
+    }
+    const now = performance.now();
+    const second = now - lastTap.t < 350 && Math.abs(lastTap.fx - scr.fx) < 0.02 && Math.abs(lastTap.fy - scr.fy) < 0.02;
+    lastTap = second ? { t: 0, fx: 0, fy: 0 } : { t: now, fx: scr.fx, fy: scr.fy };
+    pulse();
+    sendPointer({ type: 'click', fx: scr.fx, fy: scr.fy, second });
+  }
+  view.addEventListener('pointerup', (e) => endTouch(e, false));
+  view.addEventListener('pointercancel', (e) => endTouch(e, true));
+  view.addEventListener('contextmenu', (e) => e.preventDefault());
 
   // ---------- wiring ----------
   $('urlForm').addEventListener('submit', (e) => { e.preventDefault(); const u = $('url').value.trim(); $('url').blur(); if (u) act({ type: 'navigate', url: u }); });
@@ -409,7 +578,7 @@ details.links .a { padding: 9px 12px; border-top: 1px solid var(--line); }
   };
   $('fillBtn').onclick = () => sendFields({});
   $('discardBtn').onclick = () => { dirty.clear(); render(snap); };
-  for (const id of ['tabsSheet', 'shotSheet']) $(id).addEventListener('click', (e) => { if (e.target === $(id)) { $(id).classList.remove('show'); $('liveChk').checked = false; } });
+  for (const id of ['tabsSheet']) $(id).addEventListener('click', (e) => { if (e.target === $(id)) $(id).classList.remove('show'); });
 
   // Keep in sync with what the agent does on the PC (cheap: server answers "same" when nothing changed)
   setInterval(() => {
@@ -422,6 +591,7 @@ details.links .a { padding: 9px 12px; border-top: 1px solid var(--line); }
 
   const qs = new URLSearchParams(location.search);
   if (qs.get('url')) act({ type: 'navigate', url: qs.get('url') }); else load();
+  if (location.hash === '#screen') { history.replaceState(null, '', location.pathname + location.search); openShot(); }
 })();
 </script>
 </body>

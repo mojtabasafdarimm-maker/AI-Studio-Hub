@@ -20,3 +20,6 @@ master-token.txt
 .wrangler/
 cloud-sync/
 
+
+# Live quota readings (personal data, rewritten constantly)
+public/agy-live-quotas.json

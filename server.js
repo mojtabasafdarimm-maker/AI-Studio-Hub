@@ -3,9 +3,14 @@ import http from 'node:http';
 import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
+  HUB_ACCOUNT_POLICY_FILE,
+  HUB_BASE_URL,
+  HUB_PORT,
+  OMB_PORT,
   OMB_DATA_DIR,
   PUBLIC_DIR,
   buildStalledRadar,
@@ -27,14 +32,26 @@ import {
   routeTask,
   setRouterEnabled
 } from './hub-router.mjs';
+import { applyPromptModelOverride, resumePendingOverrides } from './hub-model-override.mjs';
+import { isAllowed, isPublicPath, isRemoteRequest, issuePairCode, pairAttemptAllowed, redeemPairCode, renderPairPage } from './hub-auth.mjs';
+import { startWatchdog, getWatchdogStatus, getAttention, acknowledgeAttention, getDashboard, retryBotThread, runWatchdogOnce, setBotMode } from './hub-watchdog.mjs';
+import { disabledHubAccounts, hubAccountDisabledMessage, isHubAccountAllowed, setHubAccountAllowed } from './openmausbot/dist-server/hub-account-policy.mjs';
 import { createLiteBrowser } from './lite-browser.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const HUB_PORT = Number(process.env.HUB_PORT || 4747);
-const OMB_PORT = Number(process.env.OMB_PORT || 8799);
-const OMB_DIR = path.join(__dirname, 'openmausbot');
+const BUNDLED_OMB_DIR = path.join(__dirname, 'openmausbot');
+const OMB_DIR = path.resolve(process.env.AI_STUDIO_HUB_RUNTIME_DIR || BUNDLED_OMB_DIR);
+const LOCAL_PREVIEW = process.env.AI_STUDIO_HUB_PREVIEW === '1';
+const defaultData = path.join(process.env.LOCALAPPDATA || '', 'AIStudioHub', 'openmausbot-data');
+if (LOCAL_PREVIEW && (!process.env.AI_STUDIO_HUB_DATA_DIR || path.relative(defaultData, OMB_DATA_DIR) === '' ||
+                      HUB_PORT === 4747 || OMB_PORT === 8799)) {
+  throw new Error('Hub preview requires a separate data directory and separate Hub and OpenMausBot ports.');
+}
+const MASTER_TOKEN_DIR = LOCAL_PREVIEW ? path.dirname(OMB_DATA_DIR) : BUNDLED_OMB_DIR;
+const runtimeVersion = JSON.parse(fs.readFileSync(path.join(OMB_DIR, 'package.json'), 'utf8')).version;
+const OMB_CLIENT_VERSION = /^\d+\.\d+\.\d+$/.test(runtimeVersion) ? runtimeVersion : '';
 
 // Load local .env if present
 try {
@@ -47,7 +64,8 @@ try {
   }
 } catch {}
 
-const GATEWAY_URL = process.env.GATEWAY_URL || 'https://ai-studio-hub.mojtaba-safdari-mm.workers.dev';
+const GATEWAY_URL = LOCAL_PREVIEW ? HUB_BASE_URL :
+  (process.env.GATEWAY_URL || 'https://ai-studio-hub.mojtaba-safdari-mm.workers.dev');
 const GATEWAY_HOST = (() => { try { return new URL(GATEWAY_URL).host.toLowerCase(); } catch { return ''; } })();
 const GATEWAY_SECRET = process.env.GATEWAY_SECRET || '8fa19e8ed7ade397c28256f1d21b7a59ced45297a365c9d9';
 
@@ -70,6 +88,10 @@ function ensureOmbConfig() {
     const driveDir = path.join(homeDir, 'My Drive');
     cfg.everyBotRules = `You are running locally on the user's Windows PC (${homeDir}). You HAVE full local file and PowerShell (shell) access to this computer. If Google Drive is synced at ${driveDir}, check there for local folders. Never tell the user you cannot see their files or ask them to enable "This computer" screen mode—use PowerShell/shell and file tools directly on ${driveDir} and ${homeDir}.`;
   }
+  // Bots must never restart the Hub on their own: it cuts the phone link and every bot's running turn.
+  if (!String(cfg.everyBotRules).includes('HUB-NO-RESTART')) {
+    cfg.everyBotRules += `\n\nHUB-NO-RESTART: Never stop, kill or restart the AI Studio Hub or OpenMausBot (node server.js, ports 4747 and 8799) on your own. A restart cuts the phone link and every bot's running turn. If a change needs a restart, finish the change, then tell Moji in one line what needs restarting and wait for his OK.`;
+  }
   cfg.newBotDefaults = cfg.newBotDefaults || {};
   cfg.newBotDefaults.profile = cfg.newBotDefaults.profile || {};
   if (!cfg.newBotDefaults.profile.approvalMode) {
@@ -88,6 +110,17 @@ function ensureOmbConfig() {
     config: { ...(cfg.instances.chatgpt?.config || {}), authMode: 'chatgpt-plan' }
   };
   cfg.instances.antigravity = { ...(cfg.instances.antigravity || {}), driver: 'antigravityAgent', enabled: true };
+  // Every other Codex login (extra ChatGPT plan accounts, the business workspace) follows the newest Codex program too;
+  // an old Codex build gets "model not in your accessible catalog" for newer models even on a Pro plan.
+  // The driver reads the program from instance.config.cli (a top-level cli is ignored), so set it there.
+  const agyBin = path.join(process.env.USERPROFILE || 'C:\\Users\\Public', '.gemini', 'bin', 'agy.exe');
+  const hasAgyBin = fs.existsSync(agyBin);
+  for (const inst of Object.values(cfg.instances)) {
+    if (inst && inst.driver === 'codex') inst.config = { ...(inst.config || {}), cli: codexBin };
+    if (inst && inst.driver === 'antigravityAgent' && hasAgyBin && !inst.config?.cli) {
+      inst.config = { ...(inst.config || {}), cli: agyBin };
+    }
+  }
 
   cfg.mcpServers = cfg.mcpServers || {};
   cfg.mcpServers.ai_studio_hub = {
@@ -108,9 +141,10 @@ function ensureOmbConfig() {
 // 1b. Auto-Authentication / Pairing Bypass (Master Session Token)
 // ---------------------------------------------------------------------------
 let masterTokenCache = null;
+const botsMetaCache = { data: null, at: 0, inFlight: null };
 function getMasterToken() {
   if (masterTokenCache) return masterTokenCache;
-  const tokenFile = path.join(OMB_DIR, 'master-token.txt');
+  const tokenFile = path.join(MASTER_TOKEN_DIR, 'master-token.txt');
   if (fs.existsSync(tokenFile)) {
     try {
       const t = fs.readFileSync(tokenFile, 'utf8').trim();
@@ -120,8 +154,8 @@ function getMasterToken() {
   try {
     execFileSync(
       process.execPath,
-      [path.join(OMB_DIR, 'cli.js'), 'token', 'create', 'AutoPass', '--out', 'master-token.txt', '--scope', 'admin', '--expires', '180d', '--force'],
-      { cwd: OMB_DIR, encoding: 'utf8', timeout: 15000, windowsHide: true }
+      [path.join(OMB_DIR, 'cli.js'), 'token', 'create', 'AutoPass', '--out', tokenFile, '--scope', 'admin', '--expires', '180d', '--force'],
+      { cwd: OMB_DIR, env: { ...process.env, OMB_DATA_DIR }, encoding: 'utf8', timeout: 15000, windowsHide: true }
     );
     if (fs.existsSync(tokenFile)) {
       masterTokenCache = fs.readFileSync(tokenFile, 'utf8').trim();
@@ -137,7 +171,8 @@ function getMasterToken() {
 // 1c. Google Drive Cloud Sync & Persistence (Full Agent State + History)
 // ---------------------------------------------------------------------------
 const CLOUD_SYNC_DIR = path.join(__dirname, 'cloud-sync');
-const CLOUD_SYNC_SKIP_DIRS = new Set(['tools', 'agent-browser-profiles', 'browser', 'events', 'tmp', 'cache']);
+const CLOUD_SYNC_SKIP_DIRS = new Set(['tools', 'agent-browser-profiles', 'browser', 'events', 'tmp', 'cache', 'native', 'providers', 'task-workspaces', 'tool-results', 'attachments', 'usage', 'workspaces']);
+let lastDbBackupAt = 0;
 
 function copyDirRecursive(srcDir, dstDir, { overwrite = true, skipDirs = new Set() } = {}) {
   if (!fs.existsSync(srcDir)) return 0;
@@ -196,39 +231,44 @@ function restoreDataFromCloudDrive() {
   }
 }
 
-function syncDataToCloudDrive() {
+let cloudSyncRunning = false;
+async function syncDataToCloudDrive(forceDb = false) {
+  if (cloudSyncRunning) return; // a slow pass is still going: don't stack another on top
+  cloudSyncRunning = true;
   try {
-    if (!fs.existsSync(CLOUD_SYNC_DIR)) fs.mkdirSync(CLOUD_SYNC_DIR, { recursive: true });
-    const fileCount = copyDirRecursive(OMB_DATA_DIR, CLOUD_SYNC_DIR, {
-      overwrite: true,
-      skipDirs: CLOUD_SYNC_SKIP_DIRS
-    });
-
-    // Keep explicit messages-backup.db copy as well
-    const dbSrc = path.join(OMB_DATA_DIR, 'messages.db');
-    if (fs.existsSync(dbSrc)) {
-      try { fs.copyFileSync(dbSrc, path.join(CLOUD_SYNC_DIR, 'messages-backup.db')); } catch {}
+    await fs.promises.mkdir(CLOUD_SYNC_DIR, { recursive: true });
+    let fileCount = 0;
+    const criticalFiles = ['bots.json', 'routines.json', 'config.json', 'groups.json'];
+    for (const f of criticalFiles) {
+      const s = path.join(OMB_DATA_DIR, f);
+      const d = path.join(CLOUD_SYNC_DIR, f);
+      try {
+        await fs.promises.copyFile(s, d);
+        fileCount++;
+      } catch {}
     }
-
-    // Also mirror master-token.txt & LIVE_SHARED_CONTEXT.md so login & cross-app context never break
+    const now = Date.now();
+    if (forceDb || now - lastDbBackupAt > 30 * 60 * 1000) {
+      lastDbBackupAt = now;
+      const dbSrc = path.join(OMB_DATA_DIR, 'messages.db');
+      if (fs.existsSync(dbSrc)) {
+        try { await fs.promises.copyFile(dbSrc, path.join(CLOUD_SYNC_DIR, 'messages-backup.db')); fileCount++; } catch {}
+      }
+    }
     const tokenSrc = path.join(OMB_DIR, 'master-token.txt');
     if (fs.existsSync(tokenSrc)) {
-      try { fs.copyFileSync(tokenSrc, path.join(CLOUD_SYNC_DIR, 'master-token.txt')); } catch {}
+      try { await fs.promises.copyFile(tokenSrc, path.join(CLOUD_SYNC_DIR, 'master-token.txt')); } catch {}
     }
     const liveSharedSrc = path.join(process.env.LOCALAPPDATA || '', 'AIStudioHub', 'LIVE_SHARED_CONTEXT.md');
     if (fs.existsSync(liveSharedSrc)) {
-      try { fs.copyFileSync(liveSharedSrc, path.join(CLOUD_SYNC_DIR, 'LIVE_SHARED_CONTEXT.md')); } catch {}
+      try { await fs.promises.copyFile(liveSharedSrc, path.join(CLOUD_SYNC_DIR, 'LIVE_SHARED_CONTEXT.md')); } catch {}
     }
-
-    const manifest = {
-      syncedAt: new Date().toISOString(),
-      location: CLOUD_SYNC_DIR,
-      fileCount,
-      status: 'active'
-    };
-    fs.writeFileSync(path.join(CLOUD_SYNC_DIR, 'sync-manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
+    const manifest = { syncedAt: new Date().toISOString(), location: CLOUD_SYNC_DIR, fileCount, status: 'active' };
+    await fs.promises.writeFile(path.join(CLOUD_SYNC_DIR, 'sync-manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
   } catch (err) {
     console.warn('[Cloud Sync Backup Warning]', err.message);
+  } finally {
+    cloudSyncRunning = false;
   }
 }
 
@@ -262,8 +302,10 @@ let ombProcess = null;
 let ombReady = false;
 
 function startOpenMausBot() {
-  restoreDataFromCloudDrive();
-  ensureOmbConfig();
+  if (!LOCAL_PREVIEW) {
+    restoreDataFromCloudDrive();
+    ensureOmbConfig();
+  }
   clearStaleOmbLease();
 
   const codexDir = path.dirname(getBestCodexBin());
@@ -272,6 +314,7 @@ function startOpenMausBot() {
     PATH: `${codexDir}${path.delimiter}${process.env.PATH || ''}`,
     OMB_PORT: String(OMB_PORT),
     OMB_DATA_DIR: OMB_DATA_DIR,
+    AI_STUDIO_HUB_ACCOUNT_POLICY: HUB_ACCOUNT_POLICY_FILE,
     COMPOSIO_API_KEY: process.env.COMPOSIO_API_KEY || ''
   };
 
@@ -283,7 +326,7 @@ function startOpenMausBot() {
       '--no-pair',
       '--port', String(OMB_PORT),
       '--data-dir', OMB_DATA_DIR,
-      '--public-url', GATEWAY_URL,
+      ...(LOCAL_PREVIEW ? ['--no-open', '--local'] : ['--public-url', GATEWAY_URL]),
       '--label', 'AI Studio Hub'
     ],
     { cwd: OMB_DIR, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
@@ -308,8 +351,11 @@ function startOpenMausBot() {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Self-Healing Cloudflare Tunnel + Watchdog
+// 3. Self-Healing Permanent Tunnel (Tailscale Funnel primary, Cloudflared fallback)
 // ---------------------------------------------------------------------------
+const TAILSCALE_BIN = 'C:\\Program Files\\Tailscale\\tailscale.exe';
+const PERMANENT_FUNNEL_URL = 'https://soe-2125-aa3.tail9cedee.ts.net:10000';
+let tunnelMode = 'none'; // 'tailscale' | 'cloudflared' | 'none'
 let tunnelProcess = null;
 let tunnelUrl = null;
 let tunnelStatus = 'inactive';
@@ -317,6 +363,8 @@ let tunnelManuallyStopped = false;
 let isStartingTunnel = false;
 let tunnelProbeFailCount = 0;
 let lastTunnelProbeAt = 0;
+let tunnelBackoffUntil = 0;
+let tunnelBackoffMs = 30000;
 
 function findCloudflaredBin() {
   const p1 = 'C:\\Program Files (x86)\\cloudflared\\cloudflared.exe';
@@ -324,6 +372,34 @@ function findCloudflaredBin() {
   if (fs.existsSync(p1)) return p1;
   if (fs.existsSync(p2)) return p2;
   return 'cloudflared';
+}
+
+function killOrphanCloudflared() {
+  if (process.platform !== 'win32') return;
+  try {
+    execFileSync('taskkill', ['/IM', 'cloudflared.exe', '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+  } catch {}
+}
+
+function ensureTailscaleFunnel() {
+  if (!fs.existsSync(TAILSCALE_BIN)) return null;
+  try {
+    const statusOut = execFileSync(TAILSCALE_BIN, ['funnel', 'status'], { encoding: 'utf8', timeout: 6000, windowsHide: true });
+    if (statusOut.includes('soe-2125-aa3.tail9cedee.ts.net:10000 (Funnel on)') && statusOut.includes(`http://127.0.0.1:${HUB_PORT}`)) {
+      return PERMANENT_FUNNEL_URL;
+    }
+  } catch {}
+  try {
+    execFileSync(TAILSCALE_BIN, ['funnel', '--bg', '--https=10000', `http://127.0.0.1:${HUB_PORT}`], {
+      encoding: 'utf8',
+      timeout: 10000,
+      windowsHide: true
+    });
+    return PERMANENT_FUNNEL_URL;
+  } catch (err) {
+    console.warn('[AI Hub] Tailscale Funnel unavailable, falling back to Cloudflare quick tunnel:', err.message);
+    return null;
+  }
 }
 
 function killTree(child) {
@@ -361,9 +437,30 @@ async function registerWithGateway(url) {
 }
 
 function startCloudflareTunnel() {
+  if (LOCAL_PREVIEW) return Promise.resolve({ running: false, status: 'inactive' });
+  if (tunnelMode === 'tailscale' && tunnelUrl === PERMANENT_FUNNEL_URL && tunnelStatus === 'active') {
+    return Promise.resolve({ running: true, url: tunnelUrl, status: tunnelStatus });
+  }
+  const tsUrl = ensureTailscaleFunnel();
+  if (tsUrl) {
+    killOrphanCloudflared();
+    tunnelMode = 'tailscale';
+    tunnelUrl = tsUrl;
+    tunnelStatus = 'active';
+    tunnelProbeFailCount = 0;
+    lastTunnelProbeAt = Date.now();
+    console.log(`[AI Hub] 🔒 Permanent Tailscale Funnel Live: ${tunnelUrl}`);
+    registerWithGateway(tunnelUrl).catch(() => {});
+    return Promise.resolve({ running: true, url: tunnelUrl, status: tunnelStatus });
+  }
+  if (Date.now() < tunnelBackoffUntil) {
+    return Promise.resolve({ running: false, status: 'rate-limited' });
+  }
   if (isStartingTunnel || (tunnelProcess && !tunnelProcess.killed && tunnelUrl && tunnelStatus === 'active')) {
     return Promise.resolve({ running: tunnelStatus === 'active', url: tunnelUrl, status: tunnelStatus });
   }
+  killOrphanCloudflared();
+  tunnelMode = 'cloudflared';
   isStartingTunnel = true;
   tunnelStatus = 'starting';
   return new Promise((resolve) => {
@@ -376,17 +473,24 @@ function startCloudflareTunnel() {
       let resolved = false;
       const handleOut = (chunk) => {
         const text = chunk.toString();
-        const m = text.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
+        const m = [...text.matchAll(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/gi)].find(([url]) => new URL(url).hostname !== 'api.trycloudflare.com');
         if (m && !resolved) {
           resolved = true;
           isStartingTunnel = false;
           tunnelUrl = m[0];
           tunnelStatus = 'active';
           tunnelProbeFailCount = 0;
+          tunnelBackoffMs = 30000;
+          tunnelBackoffUntil = 0;
           lastTunnelProbeAt = Date.now();
           console.log(`[AI Hub] 📱 Cloudflare Tunnel Live: ${tunnelUrl}`);
           registerWithGateway(tunnelUrl).catch(() => {});
           resolve({ running: true, url: tunnelUrl, status: tunnelStatus });
+        }
+        if (text.includes('429') || text.includes('1015')) {
+          tunnelBackoffMs = Math.min(300000, tunnelBackoffMs * 2);
+          tunnelBackoffUntil = Date.now() + tunnelBackoffMs;
+          console.warn(`[AI Hub] Cloudflare quick-tunnel rate-limited (429/1015) — backing off ${Math.round(tunnelBackoffMs / 1000)}s`);
         }
         if (text.includes('ERR') || text.includes('error') || text.includes('failed') || text.includes('closed')) {
           console.warn('[cloudflared log]', text.trim());
@@ -403,7 +507,10 @@ function startCloudflareTunnel() {
           resolved = true;
           resolve({ running: false, status: 'inactive' });
         }
-        if (!tunnelManuallyStopped) setTimeout(() => startCloudflareTunnel().catch(() => {}), 5000);
+        if (!tunnelManuallyStopped) {
+          const delay = Math.max(10000, tunnelBackoffUntil - Date.now());
+          setTimeout(() => startCloudflareTunnel().catch(() => {}), delay);
+        }
       });
       setTimeout(() => {
         if (!resolved) {
@@ -425,30 +532,47 @@ function startCloudflareTunnel() {
 
 async function checkTunnelWatchdog() {
   if (tunnelManuallyStopped) return;
-  if (!tunnelProcess || !tunnelUrl || tunnelStatus !== 'active') {
+  if (tunnelMode !== 'tailscale' && Date.now() < tunnelBackoffUntil) return;
+  if (!tunnelUrl || tunnelStatus !== 'active' || (tunnelMode === 'cloudflared' && !tunnelProcess)) {
     if (!isStartingTunnel) startCloudflareTunnel().catch(() => {});
     return;
   }
   const now = Date.now();
-  if (now - lastTunnelProbeAt < 30000) return;
+  if (now - lastTunnelProbeAt < 60000) return;
   lastTunnelProbeAt = now;
   try {
-    const res = await fetch(`${tunnelUrl}/api/hub/health`, { signal: AbortSignal.timeout(7000) });
-    if (res.ok) {
+    const mt = getMasterToken();
+    const res = await fetch(`${tunnelUrl}/api/hub/health`, {
+      headers: mt ? { Authorization: `Bearer ${mt}` } : {},
+      signal: AbortSignal.timeout(10000)
+    });
+    if (res.ok || res.status === 401) {
       tunnelProbeFailCount = 0;
+      // Ensure Cloudflare Worker gateway still points to our current live tunnelUrl
+      try {
+        const gwRes = await fetch(`${GATEWAY_URL}/_gateway/status`, { signal: AbortSignal.timeout(6000) });
+        if (gwRes.ok) {
+          const gw = await gwRes.json();
+          if (gw?.activeUrl !== tunnelUrl) {
+            console.log(`[AI Hub] 🔄 Gateway URL mismatch (${gw?.activeUrl || 'none'} != ${tunnelUrl}) — re-registering...`);
+            await registerWithGateway(tunnelUrl);
+          }
+        }
+      } catch {}
     } else {
       tunnelProbeFailCount++;
     }
   } catch {
     tunnelProbeFailCount++;
   }
-  if (tunnelProbeFailCount >= 2) {
+  if (tunnelProbeFailCount >= 4) {
     console.log('[AI Hub] 🔄 Tunnel watchdog: Tunnel unreachable — restarting fresh...');
     tunnelProbeFailCount = 0;
-    killTree(tunnelProcess);
+    if (tunnelProcess) killTree(tunnelProcess);
     tunnelProcess = null;
     tunnelUrl = null;
     tunnelStatus = 'inactive';
+    if (tunnelMode === 'tailscale') tunnelMode = 'none';
     startCloudflareTunnel().catch(() => {});
   }
 }
@@ -968,16 +1092,53 @@ const server = http.createServer(async (req, res) => {
     const masterToken = getMasterToken();
     const cookieName = 'omb_session_' + OMB_PORT + '_33ce60cb46e1';
 
-    // 0. Frictionless Auto-Pairing: If visiting /pair, redirect directly to / with valid session cookie
+    // 0. Pairing + remote access gate.
+    //    Local requests (this PC) are trusted as before. Requests through the public tunnel must carry
+    //    the existing session cookie / bearer token, or redeem a one-time code issued on this PC.
     if (pathname === '/pair' || pathname.startsWith('/pair/')) {
+      const code = decodeURIComponent(pathname.slice('/pair/'.length) || urlObj.searchParams.get('code') || '');
+      const remote = isRemoteRequest(req);
+      let ok = !remote; // pairing from this PC itself needs no code
+      if (remote && code) {
+        if (!pairAttemptAllowed(req)) {
+          res.writeHead(429, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+          return res.end(renderPairPage('Too many attempts. Wait 15 minutes and try again.'));
+        }
+        ok = redeemPairCode(code);
+      }
+      if (!ok || !masterToken) {
+        res.writeHead(remote && code ? 401 : 200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        return res.end(renderPairPage(code ? 'That code is wrong, used or expired. Get a new one from the Hub on your PC.' : ''));
+      }
       res.writeHead(302, {
         Location: '/',
-        'Set-Cookie': masterToken ? `${cookieName}=${masterToken}; Path=/; HttpOnly; SameSite=Lax; Max-Age=315360000; Secure` : ''
+        'Cache-Control': 'no-store',
+        'Set-Cookie': `${cookieName}=${masterToken}; Path=/; HttpOnly; SameSite=Lax; Max-Age=315360000; Secure`
       });
       return res.end();
     }
 
+    if (!isAllowed(req, masterToken, cookieName) && !isPublicPath(pathname)) {
+      console.warn(`[Auth] Blocked unauthenticated remote ${req.method} ${pathname} from ${req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || 'tunnel'}`);
+      if (pathname.startsWith('/api/') || req.method !== 'GET') return sendJson(res, 401, { ok: false, error: 'Not signed in. Pair this device from the Hub on your PC.' });
+      res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end(renderPairPage());
+    }
+
     // 1. Hub Overlay Script
+    const hubAssetType = new Map([
+      ['/manifest.json', 'application/manifest+json'],
+      ['/icon.svg', 'image/svg+xml'],
+      ['/icon-192.png', 'image/png'],
+      ['/icon-512.png', 'image/png']
+    ]).get(pathname);
+    if (hubAssetType && req.method === 'GET') {
+      const asset = path.join(PUBLIC_DIR, path.basename(pathname));
+      if (!fs.existsSync(asset)) { res.writeHead(404); return res.end(); }
+      res.writeHead(200, { 'Content-Type': hubAssetType });
+      return fs.createReadStream(asset).pipe(res);
+    }
+
     if (pathname === '/hub-overlay.js' && req.method === 'GET') {
       const p = path.join(PUBLIC_DIR, 'hub-overlay.js');
       if (!fs.existsSync(p)) { res.writeHead(404); return res.end('Not found'); }
@@ -1152,7 +1313,7 @@ const server = http.createServer(async (req, res) => {
         }
         if (pathname === '/api/hub/lite/shot' && req.method === 'GET') {
           const q = Number(urlObj.searchParams.get('q')) || 55;
-          const buf = await liteBrowser.screenshot({ tabId: urlObj.searchParams.get('tab') || '', quality: q });
+          const buf = await liteBrowser.screenshot({ tabId: urlObj.searchParams.get('tab') || '', quality: q, width: Number(urlObj.searchParams.get('w')) || 0 });
           res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store', 'Content-Length': buf.length });
           return res.end(buf);
         }
@@ -1162,6 +1323,13 @@ const server = http.createServer(async (req, res) => {
           let body;
           try { body = JSON.parse(raw.toString('utf8') || '{}'); } catch { return sendJson(res, 400, { ok: false, error: 'Invalid JSON body' }); }
           return sendJson(res, 200, await liteBrowser.act(body));
+        }
+        if (pathname === '/api/hub/lite/pointer' && req.method === 'POST') {
+          const raw = await readBody(req);
+          if (raw.length > 16384) return sendJson(res, 413, { ok: false, error: 'Payload too large' });
+          let body;
+          try { body = JSON.parse(raw.toString('utf8') || '{}'); } catch { return sendJson(res, 400, { ok: false, error: 'Invalid JSON body' }); }
+          return sendJson(res, 200, await liteBrowser.pointer(body));
         }
         if (pathname === '/api/hub/lite/tab' && req.method === 'POST') {
           const raw = await readBody(req);
@@ -1516,6 +1684,56 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, ombReady, tunnelStatus, tunnelUrl, gatewayUrl: GATEWAY_URL });
     }
 
+    // 2a. Watchdog, attention feed, phone dashboard
+    if (pathname === '/dashboard' && req.method === 'GET') {
+      const p = path.join(PUBLIC_DIR, 'dashboard.html');
+      if (!fs.existsSync(p)) { res.writeHead(404); return res.end('Not found'); }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      return fs.createReadStream(p).pipe(res);
+    }
+    if (pathname === '/api/hub/watchdog' && req.method === 'GET') {
+      return sendJson(res, 200, getWatchdogStatus());
+    }
+    if (pathname === '/api/hub/watchdog/run' && req.method === 'POST') {
+      return sendJson(res, 200, { ok: true, lastRun: await runWatchdogOnce() });
+    }
+    if (pathname === '/api/hub/attention' && req.method === 'GET') {
+      return sendJson(res, 200, getAttention({
+        unnotified: urlObj.searchParams.get('unnotified') === '1',
+        markNotified: urlObj.searchParams.get('mark') === '1',
+        includeAcked: urlObj.searchParams.get('all') === '1'
+      }));
+    }
+    if (pathname === '/api/hub/attention/ack' && req.method === 'POST') {
+      const raw = (await readBody(req)).toString('utf8');
+      const body = raw ? JSON.parse(raw) : {};
+      return sendJson(res, 200, acknowledgeAttention(body.all ? 'all' : Array.isArray(body.keys) ? body.keys : [body.key].filter(Boolean)));
+    }
+    if (pathname === '/api/hub/dashboard-data' && req.method === 'GET') {
+      try {
+        return sendJson(res, 200, await getDashboard());
+      } catch (e) {
+        return sendJson(res, 502, { ok: false, error: e.message });
+      }
+    }
+    if (pathname === '/api/hub/bot-mode' && req.method === 'POST') {
+      const raw = (await readBody(req)).toString('utf8');
+      const body = raw ? JSON.parse(raw) : {};
+      if (!body.botId || !body.mode) return sendJson(res, 400, { ok: false, error: 'botId and mode are required' });
+      try { return sendJson(res, 200, await setBotMode(String(body.botId), String(body.mode))); }
+      catch (e) { return sendJson(res, 502, { ok: false, error: e.message }); }
+    }
+    if (pathname === '/api/hub/retry' && req.method === 'POST') {
+      const raw = (await readBody(req)).toString('utf8');
+      const body = raw ? JSON.parse(raw) : {};
+      if (!body.botId || !body.threadId) return sendJson(res, 400, { ok: false, error: 'botId and threadId are required' });
+      try {
+        return sendJson(res, 200, await retryBotThread(String(body.botId), String(body.threadId), body.text ? String(body.text).slice(0, 2000) : undefined));
+      } catch (e) {
+        return sendJson(res, 502, { ok: false, error: e.message });
+      }
+    }
+
     // 2b. Multi-Account Model Allowances (Live per-account, per-model % left & reset times + smart routing)
     if (pathname === '/api/hub/allowances' && req.method === 'GET') {
       const refresh = urlObj.searchParams.get('refresh') === '1';
@@ -1528,6 +1746,39 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, data);
     }
 
+    if (pathname === '/api/hub/account-access' && req.method === 'GET') {
+      return sendJson(res, 200, { ok: true, disabledAccounts: disabledHubAccounts(HUB_ACCOUNT_POLICY_FILE) });
+    }
+
+    if (pathname === '/api/hub/account-access' && req.method === 'POST') {
+      if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
+        return sendJson(res, 415, { ok: false, error: 'JSON is required.' });
+      }
+      let body;
+      try {
+        body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+      } catch {
+        return sendJson(res, 400, { ok: false, error: 'Invalid JSON body.' });
+      }
+      if (typeof body?.instanceId !== 'string' || typeof body.allowed !== 'boolean') {
+        return sendJson(res, 400, { ok: false, error: 'An account and an on/off value are required.' });
+      }
+      const currentDisabled = disabledHubAccounts(HUB_ACCOUNT_POLICY_FILE);
+      if (!(body.allowed && currentDisabled.includes(body.instanceId))) {
+        const response = await fetch(`http://127.0.0.1:${OMB_PORT}/api/instances`, {
+          headers: masterToken ? { Authorization: `Bearer ${masterToken}` } : {},
+          signal: AbortSignal.timeout(8000)
+        });
+        if (!response.ok) return sendJson(res, 502, { ok: false, error: 'Could not verify the account.' });
+        const { instances } = await response.json();
+        if (!instances?.some(instance => instance.instanceId === body.instanceId)) {
+          return sendJson(res, 404, { ok: false, error: 'Account not found.' });
+        }
+      }
+      const disabledAccounts = setHubAccountAllowed(HUB_ACCOUNT_POLICY_FILE, body.instanceId, body.allowed);
+      return sendJson(res, 200, { ok: true, instanceId: body.instanceId, allowed: body.allowed, disabledAccounts });
+    }
+
     // 2c. Switch any bot's active account / model (for Chief of Staff smart allowance routing)
     if (pathname === '/api/hub/switch-bot-account' && req.method === 'POST') {
       const raw = (await readBody(req)).toString('utf8');
@@ -1537,8 +1788,8 @@ const server = http.createServer(async (req, res) => {
         ...(masterToken ? { Authorization: `Bearer ${masterToken}` } : {})
       };
       const [botsRes, instRes] = await Promise.all([
-        fetch(`http://127.0.0.1:${OMB_PORT}/api/bots`, { headers: authHeaders }),
-        fetch(`http://127.0.0.1:${OMB_PORT}/api/instances`, { headers: authHeaders })
+        fetch(`http://127.0.0.1:${OMB_PORT}/api/bots`, { headers: authHeaders, signal: AbortSignal.timeout(20000) }),
+        fetch(`http://127.0.0.1:${OMB_PORT}/api/instances`, { headers: authHeaders, signal: AbortSignal.timeout(30000) })
       ]);
       const bots = (await botsRes.json().catch(() => ({})))?.bots || [];
       const instances = (await instRes.json().catch(() => ({})))?.instances || [];
@@ -1555,6 +1806,9 @@ const server = http.createServer(async (req, res) => {
       );
       if (!targetInst) return sendJson(res, 404, { ok: false, error: `Account/instance not found: ${body.instanceId || body.account}` });
 
+      if (!isHubAccountAllowed(HUB_ACCOUNT_POLICY_FILE, targetInst.instanceId)) {
+        return sendJson(res, 409, { ok: false, error: hubAccountDisabledMessage(targetInst.instanceId) });
+      }
       const chosenModel = String(body.model || targetInst.models?.default || targetInst.models?.options?.[0]?.id || '').trim();
       const modelSelection = { instanceId: targetInst.instanceId, model: chosenModel };
       if (body.effort) modelSelection.effort = String(body.effort);
@@ -1583,6 +1837,56 @@ const server = http.createServer(async (req, res) => {
     }
 
     // 2d. AI Auto-Router Status, Toggle & On-Demand Routing
+    if (pathname === '/api/hub/bots-meta' && req.method === 'GET') {
+      const now = Date.now();
+      if (botsMetaCache.data && now - botsMetaCache.at < 2500) {
+        return sendJson(res, 200, botsMetaCache.data);
+      }
+      if (!botsMetaCache.inFlight) {
+        const authHeaders = masterToken ? { Authorization: `Bearer ${masterToken}` } : {};
+        botsMetaCache.inFlight = fetch(`http://127.0.0.1:${OMB_PORT}/api/bots`, {
+          headers: authHeaders,
+          signal: AbortSignal.timeout(10000)
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            const list = Array.isArray(d) ? d : (Array.isArray(d?.bots) ? d.bots : []);
+            const slim = {
+              ok: true,
+              bots: list.map((b) => ({
+                id: b.id,
+                name: b.name,
+                title: b.title,
+                threadId: b.threadId,
+                mainThreadId: b.mainThreadId,
+                modelSelection: b.modelSelection || null,
+                tasks: Array.isArray(b.tasks)
+                  ? b.tasks.map((t) => ({
+                      id: t.id,
+                      threadId: t.threadId,
+                      runningModel: t.runningModel || null,
+                      lastContextModel: t.lastContextModel || null,
+                      modelSelection: t.modelSelection || null
+                    }))
+                  : []
+              }))
+            };
+            botsMetaCache.data = slim;
+            botsMetaCache.at = Date.now();
+            return slim;
+          })
+          .finally(() => {
+            botsMetaCache.inFlight = null;
+          });
+      }
+      try {
+        const slim = await botsMetaCache.inFlight;
+        return sendJson(res, 200, slim);
+      } catch (e) {
+        return sendJson(res, 502, { ok: false, error: e.message, bots: botsMetaCache.data?.bots || [] });
+      }
+    }
+
     if (pathname === '/api/hub/router' && req.method === 'GET') {
       const state = loadRouterState();
       return sendJson(res, 200, { ok: true, enabled: state.enabled, recentRoutes: state.recentRoutes, policy: loadPolicy() });
@@ -1642,37 +1946,9 @@ const server = http.createServer(async (req, res) => {
     // 6. Generate 1-Tap OpenMausBot Phone Pairing Link
     if (pathname === '/api/hub/pair-link' && req.method === 'POST') {
       try {
-        const out = await new Promise((resolve, reject) => {
-          execFile(
-            process.execPath,
-            [
-              path.join(OMB_DIR, 'cli.js'),
-              'pair',
-              '--label', 'Phone / Remote Browser',
-              '--ttl', '24h',
-              '--public-url', GATEWAY_URL
-            ],
-            {
-              cwd: OMB_DIR,
-              env: { ...process.env, OMB_PORT: String(OMB_PORT), OMB_DATA_DIR: OMB_DATA_DIR },
-              encoding: 'utf8',
-              timeout: 15000,
-              windowsHide: true
-            },
-            (err, stdout, stderr) => {
-              if (err) return reject(new Error(stderr || err.message));
-              resolve(stdout);
-            }
-          );
-        });
-        const linkMatch = out.match(/https?:\/\/[^\s]+/i);
-        const codeMatch = out.match(/Pairing code\s+([A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4})/i);
-        return sendJson(res, 200, {
-          ok: true,
-          link: linkMatch ? linkMatch[0] : null,
-          code: codeMatch ? codeMatch[1] : null,
-          raw: out.trim()
-        });
+        const { code, expiresAt } = issuePairCode('Phone / Remote Browser');
+        const link = `${GATEWAY_URL}/pair/${code}`;
+        return sendJson(res, 200, { ok: true, link, code, expiresAt, raw: `Pairing code ${code} (one-time, 24h)\n${link}` });
       } catch (e) {
         return sendJson(res, 500, { ok: false, error: e.message });
       }
@@ -1722,15 +1998,45 @@ const server = http.createServer(async (req, res) => {
     // AI Auto-Route hook on POST /api/bots/:id/messages
     let bufferedMsgBody = null;
     const msgMatch = req.method === 'POST' ? pathname.match(/^\/api\/bots\/([^/]+)\/messages$/) : null;
-    if (msgMatch && loadRouterState().enabled) {
+
+    // Per-prompt model override: "use Opus …", "run this on Gemini Flash …" runs ONLY this
+    // message on the named model (thread-only switch, restored after the turn).
+    let overrideApplied = false;
+    if (msgMatch) {
       try {
         bufferedMsgBody = await readBody(req);
         const parsed = bufferedMsgBody.length ? JSON.parse(bufferedMsgBody.toString('utf8')) : {};
         if (parsed && typeof parsed.text === 'string' && parsed.text.trim()) {
-          const routed = await Promise.race([
-            autoRouteMessage({ botId: decodeURIComponent(msgMatch[1]), threadId: parsed.threadId, text: parsed.text }),
-            new Promise((r) => setTimeout(() => r({ skipped: true, reason: 'router timeout' }), 5500))
+          const authHeaders = masterToken ? { Authorization: `Bearer ${masterToken}` } : {};
+          const ov = await Promise.race([
+            applyPromptModelOverride({
+              botId: decodeURIComponent(msgMatch[1]),
+              threadId: parsed.threadId,
+              text: parsed.text,
+              getAllowances: () => getUnifiedAccountAllowances({ ombBaseUrl: `http://127.0.0.1:${OMB_PORT}`, refresh: false, authHeaders })
+            }),
+            new Promise((r) => setTimeout(() => r({ applied: false, reason: 'override timeout' }), 12000))
           ]);
+          if (ov && ov.applied) {
+            overrideApplied = true;
+            parsed.text = ov.text;
+            bufferedMsgBody = Buffer.from(JSON.stringify(parsed), 'utf8');
+            console.log(`[Model Override] this prompt -> ${ov.label} on ${ov.account}${ov.unchanged ? ' (already on it)' : ''}`);
+          }
+        }
+      } catch (e) {
+        console.warn('[Model Override Warning]', e.message);
+      }
+    }
+
+    if (msgMatch && !overrideApplied && loadRouterState().enabled) {
+      try {
+        if (bufferedMsgBody === null) bufferedMsgBody = await readBody(req);
+        const parsed = bufferedMsgBody.length ? JSON.parse(bufferedMsgBody.toString('utf8')) : {};
+        if (parsed && typeof parsed.text === 'string' && parsed.text.trim()) {
+          const routed = await autoRouteMessage({
+            botId: decodeURIComponent(msgMatch[1]), threadId: parsed.threadId, text: parsed.text
+          });
           if (routed && routed.ok) {
             console.log(`[AI Router] ${routed.botName} -> ${routed.account}/${routed.model} (${routed.tier}, ${routed.judge}, ${routed.ms}ms, switched=${routed.switched})`);
           }
@@ -1740,8 +2046,16 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    const wantsRootHtml = pathname === '/' || pathname === '/index.html';
+    const clientAcceptsGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
     const proxyHeaders = { ...req.headers };
-    delete proxyHeaders['accept-encoding']; // avoid gzip so we can cleanly inject <script> into HTML
+    if (wantsRootHtml) {
+      delete proxyHeaders['accept-encoding']; // avoid gzip so we can cleanly inject <script> into HTML
+    }
+    if (bufferedMsgBody !== null) {
+      proxyHeaders['content-length'] = String(bufferedMsgBody.length);
+      delete proxyHeaders['transfer-encoding'];
+    }
     const xfHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim().toLowerCase();
     if (GATEWAY_HOST && xfHost === GATEWAY_HOST) {
       proxyHeaders['host'] = GATEWAY_HOST;
@@ -1797,6 +2111,15 @@ const server = http.createServer(async (req, res) => {
           res.socket?.setNoDelay(true);
           res.writeHead(proxyRes.statusCode || 200, outHeaders);
           if (typeof res.flushHeaders === 'function') res.flushHeaders();
+
+          // Browser frames are already paced by viewer acknowledgements. Padding can
+          // split a JPEG event across chunks and queue megabytes ahead of a tap.
+          if (/^\/api\/bots\/[^/]+\/browser\/live$/.test(pathname)) {
+            proxyRes.on('error', () => res.destroy());
+            res.on('close', () => proxyRes.destroy());
+            proxyRes.pipe(res);
+            return;
+          }
 
           // Cloudflare Quick Tunnels buffer chunked streams in 128KB blocks.
           // By writing the real SSE data chunk FIRST and flushing a 128KB comment padding
@@ -1858,7 +2181,13 @@ const server = http.createServer(async (req, res) => {
           proxyRes.on('end', () => {
             let html = Buffer.concat(chunks).toString('utf8');
             if (!html.includes('/hub-overlay.js')) {
-              html = html.replace('<head>', `<head><script src="/hub-overlay.js?v=${Date.now()}"></script>`);
+              const previewAttr = LOCAL_PREVIEW ? ' data-hub-preview="true"' : '';
+              const appTitle = LOCAL_PREVIEW ? 'AI Studio Hub Preview' : 'AI Studio Hub';
+              html = html
+                .replace('<head>', `<head><script src="/hub-overlay.js?v=${Date.now()}" data-hub-runtime="${OMB_CLIENT_VERSION}"${previewAttr}></script>`)
+                .replace('<title>MausBot</title>', `<title>${appTitle}</title>`)
+                .replace('href="/manifest.webmanifest"', 'href="/manifest.json"')
+                .replace('href="/app-icon.svg"', 'href="/icon.svg"');
             }
             outHeaders['cache-control'] = 'no-store, no-cache, must-revalidate';
             delete outHeaders['content-length'];
@@ -1867,8 +2196,21 @@ const server = http.createServer(async (req, res) => {
             res.end(html);
           });
         } else {
-          res.writeHead(proxyRes.statusCode || 200, outHeaders);
-          proxyRes.pipe(res);
+          const alreadyEncoded = Boolean(outHeaders['content-encoding']);
+          const compressible = /application\/json|javascript|text\/css|text\/plain|text\/html|image\/svg\+xml/i.test(ct);
+          const clen = Number(outHeaders['content-length'] || 0);
+          const shouldGzip = clientAcceptsGzip && !alreadyEncoded && compressible && (clen === 0 || clen > 1024);
+          if (shouldGzip) {
+            outHeaders['content-encoding'] = 'gzip';
+            outHeaders['vary'] = outHeaders['vary'] ? `${outHeaders['vary']}, Accept-Encoding` : 'Accept-Encoding';
+            delete outHeaders['content-length'];
+            res.writeHead(proxyRes.statusCode || 200, outHeaders);
+            const gz = zlib.createGzip({ level: 4 });
+            proxyRes.pipe(gz).pipe(res);
+          } else {
+            res.writeHead(proxyRes.statusCode || 200, outHeaders);
+            proxyRes.pipe(res);
+          }
         }
       }
     );
@@ -1894,6 +2236,11 @@ const server = http.createServer(async (req, res) => {
 server.on('upgrade', (req, socket, head) => {
   const masterToken = getMasterToken();
   const cookieName = 'omb_session_' + OMB_PORT + '_33ce60cb46e1';
+  if (!isAllowed(req, masterToken, cookieName)) {
+    console.warn(`[Auth] Blocked unauthenticated remote WebSocket ${req.url}`);
+    socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+    return;
+  }
 
   const upstream = net.connect(OMB_PORT, '127.0.0.1', () => {
     const headers = { ...req.headers };
@@ -1928,7 +2275,7 @@ server.on('upgrade', (req, socket, head) => {
 
 process.on('SIGINT', async () => {
   tunnelManuallyStopped = true;
-  syncDataToCloudDrive();
+  if (!LOCAL_PREVIEW) syncDataToCloudDrive();
   if (mobileEmulSession.active) {
     await Promise.race([clearMobileEmulation(), new Promise((r) => setTimeout(r, 750))]).catch(() => {});
   }
@@ -1938,11 +2285,19 @@ process.on('SIGINT', async () => {
 });
 
 server.listen(HUB_PORT, '127.0.0.1', () => {
+  if (LOCAL_PREVIEW) {
+    console.log(`AI Studio Hub preview → http://127.0.0.1:${HUB_PORT} (OpenMausBot ${OMB_CLIENT_VERSION})`);
+    startOpenMausBot();
+    startLocalSseTap();
+    return;
+  }
+  try { resumePendingOverrides(); } catch {}
   console.log(`\n⚡ AI Studio Hub v2 (OpenMausBot Base) running → http://127.0.0.1:${HUB_PORT}`);
   startOpenMausBot();
   startLocalSseTap();
   startCloudflareTunnel().catch(() => {});
   setTimeout(() => syncDataToCloudDrive(), 5000);
+  try { startWatchdog({ hubPort: HUB_PORT, ombPort: OMB_PORT, getToken: getMasterToken }); } catch (e) { console.warn('[Watchdog] failed to start:', e.message); }
   setInterval(() => {
     checkTunnelWatchdog().catch(() => {});
   }, 15000);

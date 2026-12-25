@@ -1,0 +1,4 @@
+import { createRequire as __ombCreateRequire } from "node:module";
+const require = __ombCreateRequire(import.meta.url);
+var EMAIL_SLUG="email",EMAIL_MCP_SERVER="email",EMAIL_CREDENTIAL="email",EMAIL_READ_TOOL_NAMES=["EMAIL_LIST_MAILBOXES","EMAIL_LIST_MESSAGES","EMAIL_SEARCH_MESSAGES","EMAIL_READ_MESSAGE"],EMAIL_TOOL_NAMES=[...EMAIL_READ_TOOL_NAMES,"EMAIL_SEND_MESSAGE","EMAIL_SAVE_DRAFT","EMAIL_MOVE_MESSAGES"];function outgoingFieldsOf(account){let server=account.smtpHost?{smtpHost:account.smtpHost,smtpPort:account.smtpPort,smtpSecurity:account.smtpSecurity}:account.smtpTried??{};return Object.fromEntries(Object.entries(
+{...server,smtpUsername:account.smtpUsername}).filter(([,value])=>value!==void 0))}export{EMAIL_SLUG,EMAIL_MCP_SERVER,EMAIL_CREDENTIAL,EMAIL_READ_TOOL_NAMES,EMAIL_TOOL_NAMES,outgoingFieldsOf};

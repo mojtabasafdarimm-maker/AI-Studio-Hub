@@ -1,0 +1,4 @@
+import { createRequire as __ombCreateRequire } from "node:module";
+const require = __ombCreateRequire(import.meta.url);
+import{freemem,totalmem}from"node:os";var MB=1024*1024;function boxMemoryFrom(constrained,total){let cgroupLimit=constrained>0&&constrained<total?constrained:null;return{bytes:cgroupLimit??total,cgroupLimit}}var SMALL_BOX_BYTES=2.5*1024**3,isSmallBox=bytes=>bytes<=SMALL_BOX_BYTES,box;function boxMemory(){return box??=boxMemoryFrom(process.constrainedMemory?.()??0,totalmem()),box}function availableMemory(){return process.availableMemory?.()??freemem()}var HEAP_SHARE=.6,HEAP_MIN_MB=128,HEAP_MAX_MB=4096;
+function heapSizeArgs(cgroupLimit,nodeOptions){return cgroupLimit===null||/--max[-_]old[-_]space[-_]size/.test(nodeOptions??"")?[]:[`--max-old-space-size=${Math.min(HEAP_MAX_MB,Math.max(HEAP_MIN_MB,Math.floor(cgroupLimit*HEAP_SHARE/MB)))}`]}export{SMALL_BOX_BYTES,isSmallBox,boxMemory,availableMemory,heapSizeArgs};

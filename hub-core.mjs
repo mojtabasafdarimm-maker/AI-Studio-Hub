@@ -6,18 +6,24 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { disabledHubAccounts } from './openmausbot/dist-server/hub-account-policy.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export const HOME = os.homedir();
 export const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
-export const DATA_DIR = path.join(LOCAL_APPDATA, 'AIStudioHub');
+export const DATA_DIR = path.resolve(process.env.AI_STUDIO_HUB_DATA_DIR || path.join(LOCAL_APPDATA, 'AIStudioHub'));
 export const PUBLIC_DIR = path.join(__dirname, 'public');
-export const OMB_DATA_DIR = path.join(DATA_DIR, 'openmausbot-data');
+export const HUB_ACCOUNT_POLICY_FILE = path.join(DATA_DIR, 'hub-account-policy.json');
+export const OMB_DATA_DIR = path.resolve(process.env.AI_STUDIO_HUB_OMB_DATA_DIR || path.join(DATA_DIR, 'openmausbot-data'));
+export const HUB_PORT = Number(process.env.HUB_PORT || 4747);
+export const OMB_PORT = Number(process.env.OMB_PORT || 8799);
+export const HUB_BASE_URL = `http://127.0.0.1:${HUB_PORT}`;
+export const OMB_BASE_URL = `http://127.0.0.1:${OMB_PORT}`;
 export const MUSE_STATE_FILE = path.join(DATA_DIR, 'muse_state.json');
 export const MUSE_CAL_DIR = path.join(DATA_DIR, 'calendars');
 
@@ -120,49 +126,89 @@ export function findAgyBin() {
 let agyCache = { at: 0, value: null };
 let codexCache = { at: 0, value: null };
 let cachedAgyHubInfo = null;
+let agyDiscoverInFlight = null;
+let agyDiscoverLastFailAt = 0;
+
+function execFileAsync(file, args, timeoutMs = 4500) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const child = execFile(file, args, { encoding: 'utf8', windowsHide: true, maxBuffer: 2 * 1024 * 1024 }, (err, stdout) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(err ? '' : String(stdout || ''));
+    });
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        if (child.pid) {
+          spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+        } else {
+          child.kill('SIGKILL');
+        }
+      } catch {}
+      resolve('');
+    }, timeoutMs);
+  });
+}
 
 async function discoverAgyHubProcess() {
-  try {
-    const cmd = `Get-CimInstance Win32_Process -Filter "Name='language_server_windows_x64.exe'" | Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress`;
-    const out = execFileSync('powershell.exe', ['-NoProfile', '-Command', cmd], { encoding: 'utf8', timeout: 5000, windowsHide: true });
-    if (!out || !out.trim()) return null;
-    const raw = JSON.parse(out);
-    const procs = Array.isArray(raw) ? raw : [raw];
-    for (const p of procs) {
-      const cl = String(p.CommandLine || '');
-      const tokM = cl.match(/--csrf_token[=\s]+"?([a-f0-9-]+)"?/i);
-      const portM = cl.match(/--extension_server_port[=\s]+(\d+)/i) || cl.match(/--server_port[=\s]+(\d+)/i);
-      if (tokM && p.ProcessId) {
-        // Probe listening ports of this PID
-        const pOut = execFileSync('powershell.exe', [
-          '-NoProfile', '-Command',
-          `(Get-NetTCPConnection -OwningProcess ${p.ProcessId} -State Listen -ErrorAction SilentlyContinue).LocalPort | ConvertTo-Json -Compress`
-        ], { encoding: 'utf8', timeout: 4000, windowsHide: true });
-        const portsRaw = pOut.trim() ? JSON.parse(pOut) : [];
-        const ports = Array.isArray(portsRaw) ? portsRaw : [portsRaw];
-        for (const port of ports) {
-          if (!port) continue;
-          try {
-            const r = await fetch(`http://127.0.0.1:${port}/exa.language_server_pb.LanguageServerService/GetUserStatus`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': tokM[1] },
-              body: JSON.stringify({ metadata: { ideName: 'antigravity', extensionName: 'antigravity', locale: 'en' } }),
-              signal: AbortSignal.timeout(2000)
-            });
-            if (r.ok) {
-              cachedAgyHubInfo = { port, csrfToken: tokM[1] };
-              return cachedAgyHubInfo;
-            }
-          } catch {}
-        }
-        if (portM) {
-          cachedAgyHubInfo = { port: Number(portM[1]), csrfToken: tokM[1] };
-          return cachedAgyHubInfo;
+  if (Date.now() - agyDiscoverLastFailAt < 60000) return null;
+  if (agyDiscoverInFlight) return agyDiscoverInFlight;
+  agyDiscoverInFlight = (async () => {
+    try {
+      const cmd = `Get-CimInstance Win32_Process -Filter "Name='language_server_windows_x64.exe'" | Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress`;
+      const out = await execFileAsync('powershell.exe', ['-NoProfile', '-Command', cmd], 4500);
+      if (!out || !out.trim()) {
+        agyDiscoverLastFailAt = Date.now();
+        return null;
+      }
+      const raw = JSON.parse(out);
+      const procs = Array.isArray(raw) ? raw : [raw];
+      for (const p of procs) {
+        const cl = String(p.CommandLine || '');
+        const tokM = cl.match(/--csrf_token[=\s]+"?([a-f0-9-]+)"?/i);
+        const portM = cl.match(/--extension_server_port[=\s]+(\d+)/i) || cl.match(/--server_port[=\s]+(\d+)/i);
+        if (tokM && p.ProcessId) {
+          const pOut = await execFileAsync('powershell.exe', [
+            '-NoProfile', '-Command',
+            `(Get-NetTCPConnection -OwningProcess ${p.ProcessId} -State Listen -ErrorAction SilentlyContinue).LocalPort | ConvertTo-Json -Compress`
+          ], 3500);
+          const portsRaw = pOut.trim() ? JSON.parse(pOut) : [];
+          const ports = Array.isArray(portsRaw) ? portsRaw : [portsRaw];
+          for (const port of ports) {
+            if (!port) continue;
+            try {
+              const r = await fetch(`http://127.0.0.1:${port}/exa.language_server_pb.LanguageServerService/GetUserStatus`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': tokM[1] },
+                body: JSON.stringify({ metadata: { ideName: 'antigravity', extensionName: 'antigravity', locale: 'en' } }),
+                signal: AbortSignal.timeout(2000)
+              });
+              if (r.ok) {
+                cachedAgyHubInfo = { port, csrfToken: tokM[1] };
+                return cachedAgyHubInfo;
+              }
+            } catch {}
+          }
+          if (portM) {
+            cachedAgyHubInfo = { port: Number(portM[1]), csrfToken: tokM[1] };
+            return cachedAgyHubInfo;
+          }
         }
       }
+      agyDiscoverLastFailAt = Date.now();
+    } catch {
+      agyDiscoverLastFailAt = Date.now();
     }
-  } catch {}
-  return null;
+    return null;
+  })();
+  try {
+    return await agyDiscoverInFlight;
+  } finally {
+    agyDiscoverInFlight = null;
+  }
 }
 
 export async function getAgyQuotaStatus(force = false) {
@@ -784,153 +830,31 @@ function normWindow(win, fallbackLabel) {
   };
 }
 
-export async function getUnifiedAccountAllowances({ ombBaseUrl = 'http://127.0.0.1:8799', refresh = false, authHeaders = {} } = {}) {
-  const fetchJson = async (url, timeoutMs = 12000) => {
-    try {
-      const res = await fetch(url, { headers: authHeaders, signal: AbortSignal.timeout(timeoutMs) });
-      if (!res.ok) return null;
-      return await res.json();
-    } catch {
-      return null;
-    }
-  };
+const ALLOWANCES_CACHE_FILE = path.join(DATA_DIR, 'allowances-cache.json');
+const ALLOWANCES_TTL_MS = 45_000;
+const AGY_IDE_MAX_AGE_MS = 2 * 3600 * 1000;
+let allowancesMemCache = { at: 0, value: null };
+let inFlightAllowances = null;
 
-  const [planUsage, instancesData, botsData, autoPilot] = await Promise.all([
-    fetchJson(`${ombBaseUrl}/api/plan-usage${refresh ? '?refresh=1' : ''}`, 15000),
-    fetchJson(`${ombBaseUrl}/api/instances`, 8000),
-    fetchJson(`${ombBaseUrl}/api/bots`, 8000),
-    getAutoPilotRecommendation().catch(() => null)
-  ]);
-
-  const instancesById = new Map();
-  for (const inst of instancesData?.instances || []) {
-    instancesById.set(inst.instanceId, inst);
+function readAllowancesDiskCache() {
+  try {
+    if (!fs.existsSync(ALLOWANCES_CACHE_FILE)) return null;
+    const data = JSON.parse(fs.readFileSync(ALLOWANCES_CACHE_FILE, 'utf8'));
+    return Array.isArray(data?.accounts) && data.accounts.length > 0 ? data : null;
+  } catch {
+    return null;
   }
+}
 
-  const botsByInstance = new Map();
-  for (const b of botsData?.bots || []) {
-    const iid = b.modelSelection?.instanceId || 'codex';
-    if (!botsByInstance.has(iid)) botsByInstance.set(iid, []);
-    botsByInstance.get(iid).push({
-      id: b.id,
-      name: b.name,
-      model: b.modelSelection?.model || null
-    });
-  }
+function writeAllowancesDiskCache(data) {
+  try {
+    if (!Array.isArray(data?.accounts) || data.accounts.length === 0) return;
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(ALLOWANCES_CACHE_FILE, JSON.stringify(data), 'utf8');
+  } catch {}
+}
 
-  const agyIdeEmail = String(autoPilot?.agy?.user?.email || '').toLowerCase();
-  const agyIdePools = Array.isArray(autoPilot?.agy?.pools) ? autoPilot.agy.pools : [];
-
-  const providers = Array.isArray(planUsage?.providers) ? planUsage.providers : [];
-  const accounts = [];
-  const disconnected = [];
-
-  for (const p of providers) {
-    const inst = instancesById.get(p.id);
-    const email = inst?.snapshot?.account?.email || (p.id === 'antigravity' ? 'mina.khoshbazmf@gmail.com' : p.driver === 'codex' ? 'OpenAI / ChatGPT Plus' : null);
-    const displayName = inst?.displayName || p.name || p.id;
-    const authenticated = p.ok === true || inst?.snapshot?.authenticated === true;
-    const assignedBots = botsByInstance.get(p.id) || [];
-
-    const fiveHour = normWindow(p.fiveHour, '5-hour');
-    const weekly = normWindow(p.weekly, 'Weekly');
-
-    const availOpts = (inst?.models?.options || []).map((o) => ({ id: o.id, label: o.label }));
-    const availLabels = availOpts.map((o) => o.label);
-    const geminiBucketModels = availLabels.filter((l) => (/gemini/i.test(l) && !/argon/i.test(l)) || /orchestrator \(neon\)/i.test(l));
-    const argonBucketModels = availLabels.filter((l) => /argon|orchestrator \(argon\)/i.test(l));
-    const claudeBucketModels = availLabels.filter((l) => /claude|gpt-oss/i.test(l));
-    const hasGemini4 = availLabels.some((l) => /gemini 4|orchestrator/i.test(l));
-
-    if (fiveHour && p.driver === 'antigravity' && geminiBucketModels.length > 0) {
-      fiveHour.modelsIncluded = geminiBucketModels;
-    }
-    if (weekly && p.driver === 'antigravity' && geminiBucketModels.length > 0) {
-      weekly.modelsIncluded = geminiBucketModels;
-    }
-
-    const models = [];
-    for (const m of p.models || []) {
-      const wins = (m.windows || []).map((w) => normWindow(w, w.label || 'Window')).filter(Boolean);
-      if (wins.length > 0) {
-        const isClaudeGroup = /claude|gpt/i.test(m.name);
-        models.push({
-          name: m.name,
-          modelsIncluded: isClaudeGroup && claudeBucketModels.length > 0 ? claudeBucketModels : (/argon/i.test(m.name) ? (argonBucketModels.length > 0 ? argonBucketModels : ['Gemini 4 Argon']) : null),
-          windows: wins
-        });
-      }
-    }
-
-    // Attach live Antigravity IDE per-family pools (Gemini 3.8 Flash, Claude Opus/Sonnet 5.5, GPT-OSS) to matching email account
-    if (email && agyIdeEmail && email.toLowerCase() === agyIdeEmail && agyIdePools.length > 0) {
-      for (const pool of agyIdePools) {
-        const already = models.some((m) => m.name.toLowerCase() === String(pool.family || '').toLowerCase());
-        if (!already) {
-          models.push({
-            name: `${pool.family} (IDE Pool)`,
-            windows: [normWindow({ label: '5-hour / Pool', remainingPct: pool.remainingPct, resetTime: pool.resetTime }, 'Pool')].filter(Boolean)
-          });
-        }
-      }
-    }
-
-    // Compute smart routing priority score for this account
-    const effWeekly = weekly?.remainingPercent ?? 100;
-    const effFive = fiveHour?.remainingPercent ?? 100;
-    const effectiveMin = Math.min(effWeekly, effFive);
-
-    // Bonus for expiring soon when plenty is left ("burn before reset" optimization)
-    const weeklyHours = weekly?.hoursUntilReset;
-    const soonResetBonus = (effWeekly >= 45 && typeof weeklyHours === 'number' && weeklyHours > 0 && weeklyHours <= 96)
-      ? Math.round((96 - weeklyHours) / 4)
-      : 0;
-    const proBonus = (p.driver === 'antigravity' && hasGemini4) ? 5 : 0;
-    const routingScore = authenticated ? Math.round(effWeekly * 0.65 + effFive * 0.35 + soonResetBonus + proBonus) : -1;
-
-    let statusTag = 'ready';
-    let statusLabel = 'Plenty Left';
-    if (!authenticated) {
-      statusTag = 'disconnected';
-      statusLabel = p.error || 'Not Signed In';
-    } else if (effectiveMin <= 15) {
-      statusTag = 'critical';
-      statusLabel = 'Nearly Exhausted';
-    } else if (effWeekly <= 30) {
-      statusTag = 'conserve';
-      statusLabel = 'Low Weekly — Conserve';
-    } else if (soonResetBonus >= 8) {
-      statusTag = 'use-soon';
-      statusLabel = 'Use Before Reset';
-    }
-
-    const entry = {
-      instanceId: p.id,
-      displayName,
-      driver: p.driver,
-      email,
-      plan: p.plan || (p.driver === 'antigravity' ? (hasGemini4 ? 'Google AI Pro' : 'Free Tier') : null),
-      authenticated,
-      error: p.error || null,
-      hasGemini4: p.driver === 'antigravity' ? hasGemini4 : false,
-      geminiSharedModels: p.driver === 'antigravity' ? geminiBucketModels : [],
-      fiveHour,
-      weekly,
-      models,
-      availableModels: availOpts,
-      assignedBots,
-      routingScore,
-      statusTag,
-      statusLabel
-    };
-
-    if (authenticated) accounts.push(entry);
-    else disconnected.push(entry);
-  }
-
-  // Sort active accounts by routingScore descending (best choice first)
-  accounts.sort((a, b) => b.routingScore - a.routingScore);
-
+function accountRoutingAdvice(accounts) {
   const bestOverall = accounts[0] || null;
   const bestGemini = accounts.find((a) => a.driver === 'antigravity') || null;
   const bestCodex = accounts.find((a) => a.driver === 'codex') || null;
@@ -966,10 +890,13 @@ export async function getUnifiedAccountAllowances({ ombBaseUrl = 'http://127.0.0
       return `${a.displayName}${a.email ? ` (${a.email})` : ''}: ${parts.join(', ')}`;
     });
 
+  const bestKnown = accounts.find((a) => a.statusTag !== 'unknown') || bestOverall;
   const summaryParts = [];
-  if (bestOverall) {
+  if (bestKnown) {
+    const bestPct = bestKnown.weekly?.remainingPercent ?? bestKnown.fiveHour?.remainingPercent ?? null;
+    const pctText = bestPct !== null ? `${bestPct}% left` : 'quota unknown';
     summaryParts.push(
-      `Best right now: ${bestOverall.displayName}${bestOverall.email ? ` (${bestOverall.email})` : ''} (${bestOverall.weekly?.remainingPercent ?? bestOverall.fiveHour?.remainingPercent ?? '?'}% left${bestOverall.weekly?.resetsInHuman ? `, resets in ${bestOverall.weekly.resetsInHuman}` : ''}).`
+      `Best right now: ${bestKnown.displayName}${bestKnown.email ? ` (${bestKnown.email})` : ''} (${pctText}${bestKnown.weekly?.resetsInHuman ? `, resets in ${bestKnown.weekly.resetsInHuman}` : ''}).`
     );
   }
   if (conserveWarnings.length > 0) {
@@ -977,17 +904,264 @@ export async function getUnifiedAccountAllowances({ ombBaseUrl = 'http://127.0.0
   }
 
   return {
-    ok: true,
-    fetchedAt: planUsage?.fetchedAt || new Date().toISOString(),
+    summary: summaryParts.join(' '),
+    bestOverall: bestOverall ? { instanceId: bestOverall.instanceId, displayName: bestOverall.displayName, email: bestOverall.email, statusLabel: bestOverall.statusLabel } : null,
+    bestGemini: bestGemini ? { instanceId: bestGemini.instanceId, displayName: bestGemini.displayName, email: bestGemini.email, weeklyRemaining: bestGemini.weekly?.remainingPercent ?? null, resetsInHuman: bestGemini.weekly?.resetsInHuman ?? null } : null,
+    bestClaudePool,
+    bestCodex: bestCodex ? { instanceId: bestCodex.instanceId, displayName: bestCodex.displayName, fiveHourRemaining: bestCodex.fiveHour?.remainingPercent ?? null, weeklyRemaining: bestCodex.weekly?.remainingPercent ?? null, weeklyResetsIn: bestCodex.weekly?.resetsInHuman ?? null } : null,
+    conserveWarnings
+  };
+}
+
+export async function getUnifiedAccountAllowances(options) {
+  const data = await getAccountAllowances(options);
+  const disabledAccounts = disabledHubAccounts(HUB_ACCOUNT_POLICY_FILE);
+  const disabledSet = new Set(disabledAccounts);
+  const mark = (list) => (Array.isArray(list) ? list : []).map((a) => ({ ...a, hubAllowed: !disabledSet.has(a.instanceId) }));
+  const accounts = mark(data.accounts);
+  const disconnected = mark(data.disconnected);
+  const unmetered = mark(data.unmetered);
+  return {
+    ...data,
     accounts,
     disconnected,
-    routingAdvice: {
-      summary: summaryParts.join(' '),
-      bestOverall: bestOverall ? { instanceId: bestOverall.instanceId, displayName: bestOverall.displayName, email: bestOverall.email, statusLabel: bestOverall.statusLabel } : null,
-      bestGemini: bestGemini ? { instanceId: bestGemini.instanceId, displayName: bestGemini.displayName, email: bestGemini.email, weeklyRemaining: bestGemini.weekly?.remainingPercent ?? null, resetsInHuman: bestGemini.weekly?.resetsInHuman ?? null } : null,
-      bestClaudePool,
-      bestCodex: bestCodex ? { instanceId: bestCodex.instanceId, displayName: bestCodex.displayName, fiveHourRemaining: bestCodex.fiveHour?.remainingPercent ?? null, weeklyRemaining: bestCodex.weekly?.remainingPercent ?? null, weeklyResetsIn: bestCodex.weekly?.resetsInHuman ?? null } : null,
-      conserveWarnings
-    }
+    unmetered,
+    disabledAccounts,
+    routingAdvice: accountRoutingAdvice(accounts.filter((account) => account.hubAllowed))
   };
+}
+
+async function getAccountAllowances({ ombBaseUrl = OMB_BASE_URL, refresh = false, authHeaders = {} } = {}) {
+  if (!refresh && allowancesMemCache.value && (Date.now() - allowancesMemCache.at) < ALLOWANCES_TTL_MS) {
+    return allowancesMemCache.value;
+  }
+  if (!refresh && inFlightAllowances) {
+    return inFlightAllowances;
+  }
+
+  const runPromise = (async () => {
+    const fetchJson = async (url, timeoutMs = 12000) => {
+      try {
+        const res = await fetch(url, { headers: authHeaders, signal: AbortSignal.timeout(timeoutMs) });
+        if (!res.ok) return null;
+        return await res.json();
+      } catch {
+        return null;
+      }
+    };
+
+    const [planUsage, instancesData, botsData, autoPilot] = await Promise.all([
+      fetchJson(`${ombBaseUrl}/api/plan-usage${refresh ? '?refresh=1' : ''}`, refresh ? 24000 : 18000),
+      fetchJson(`${ombBaseUrl}/api/instances`, 8000),
+      fetchJson(`${ombBaseUrl}/api/bots`, 8000),
+      getAutoPilotRecommendation().catch(() => null)
+    ]);
+
+    const instancesById = new Map();
+    for (const inst of instancesData?.instances || []) {
+      instancesById.set(inst.instanceId, inst);
+    }
+
+    const botsByInstance = new Map();
+    for (const b of botsData?.bots || []) {
+      const iid = b.modelSelection?.instanceId || 'codex';
+      if (!botsByInstance.has(iid)) botsByInstance.set(iid, []);
+      botsByInstance.get(iid).push({
+        id: b.id,
+        name: b.name,
+        model: b.modelSelection?.model || null
+      });
+    }
+
+    const agyIdeEmail = String(autoPilot?.agy?.user?.email || '').toLowerCase();
+    const agyIdePools = Array.isArray(autoPilot?.agy?.pools) ? autoPilot.agy.pools : [];
+    const agyUpdatedMs = autoPilot?.agy?.updatedAt ? Date.parse(autoPilot.agy.updatedAt) : NaN;
+    const agyIdeFresh = Number.isFinite(agyUpdatedMs) && (Date.now() - agyUpdatedMs) <= AGY_IDE_MAX_AGE_MS;
+
+    const providers = Array.isArray(planUsage?.providers) ? [...planUsage.providers] : [];
+    const meteredIds = new Set(providers.map((provider) => provider.id));
+    for (const instance of instancesById.values()) {
+      // Plan sharing authenticates independently and does not publish quota windows here.
+      if (instance.snapshot?.chatgptPlan === true && instance.snapshot.authenticated === true &&
+          instance.enabled !== false && !meteredIds.has(instance.instanceId)) {
+        providers.push({ id: instance.instanceId, driver: 'codex', plan: 'ChatGPT plan', ok: true });
+      }
+    }
+    const accounts = [];
+    const disconnected = [];
+
+    for (const p of providers) {
+      const inst = instancesById.get(p.id);
+      const email = inst?.snapshot?.account?.email || (p.id === 'antigravity' ? 'mina.khoshbazmf@gmail.com' : p.driver === 'codex' ? 'OpenAI / ChatGPT Plus' : null);
+      const displayName = inst?.displayName || p.name || p.id;
+      const authenticated = inst?.snapshot?.authenticated !== false &&
+        (p.ok === true || inst?.snapshot?.authenticated === true);
+      const assignedBots = botsByInstance.get(p.id) || [];
+
+      const fiveHour = normWindow(p.fiveHour, '5-hour');
+      const weekly = normWindow(p.weekly, 'Weekly');
+
+      const availOpts = (inst?.models?.options || [])
+        .filter((o) => !/carbon|haiku|hydrogen/i.test(`${o.id || ''} ${o.label || ''}`) && o.id !== 'gemini-pro-orchestrator')
+        .map((o) => ({ id: o.id, label: o.label }));
+      const availLabels = availOpts.map((o) => o.label);
+      const geminiBucketModels = availLabels.filter((l) => (/gemini/i.test(l) && !/argon/i.test(l)) || /orchestrator \(neon\)/i.test(l));
+      const argonBucketModels = availLabels.filter((l) => /argon|orchestrator \(argon\)/i.test(l));
+      const claudeBucketModels = availLabels.filter((l) => /claude|gpt-oss/i.test(l));
+      const hasGemini4 = availLabels.some((l) => /gemini\s*(?:4|neon)|orchestrator/i.test(l));
+
+      if (fiveHour && p.driver === 'antigravity' && geminiBucketModels.length > 0) {
+        fiveHour.modelsIncluded = geminiBucketModels;
+      }
+      if (weekly && p.driver === 'antigravity' && geminiBucketModels.length > 0) {
+        weekly.modelsIncluded = geminiBucketModels;
+      }
+
+      const models = [];
+      for (const m of p.models || []) {
+        const wins = (m.windows || []).map((w) => normWindow(w, w.label || 'Window')).filter(Boolean);
+        if (wins.length > 0) {
+          const isClaudeGroup = /claude|gpt/i.test(m.name);
+          models.push({
+            name: m.name,
+            modelsIncluded: isClaudeGroup && claudeBucketModels.length > 0 ? claudeBucketModels : (/argon/i.test(m.name) ? (argonBucketModels.length > 0 ? argonBucketModels : ['Gemini 4 Argon']) : null),
+            windows: wins
+          });
+        }
+      }
+
+      // Attach live Antigravity IDE per-family pools only to matching Antigravity account when fresh
+      if (p.driver === 'antigravity' && agyIdeFresh && email && agyIdeEmail && email.toLowerCase() === agyIdeEmail && agyIdePools.length > 0) {
+        for (const pool of agyIdePools) {
+          const already = models.some((m) => m.name.toLowerCase() === String(pool.family || '').toLowerCase());
+          if (!already) {
+            models.push({
+              name: `${pool.family} (IDE Pool)`,
+              windows: [normWindow({ label: '5-hour / Pool', remainingPct: pool.remainingPct, resetTime: pool.resetTime }, 'Pool')].filter(Boolean)
+            });
+          }
+        }
+      }
+
+      // Compute smart routing priority score for this account
+      const hasKnownQuota = Boolean(fiveHour || weekly);
+      const effWeekly = hasKnownQuota ? (weekly?.remainingPercent ?? fiveHour.remainingPercent) : null;
+      const effFive = hasKnownQuota ? (fiveHour?.remainingPercent ?? weekly.remainingPercent) : null;
+      const effectiveMin = hasKnownQuota ? Math.min(effWeekly, effFive) : null;
+
+      // Bonus for expiring soon when plenty is left ("burn before reset" optimization)
+      const weeklyHours = weekly?.hoursUntilReset;
+      const soonResetBonus = (hasKnownQuota && effWeekly >= 45 && typeof weeklyHours === 'number' && weeklyHours > 0 && weeklyHours <= 96)
+        ? Math.round((96 - weeklyHours) / 4)
+        : 0;
+      const proBonus = (p.driver === 'antigravity' && hasGemini4) ? 5 : 0;
+      const routingScore = !authenticated
+        ? -1
+        : (!hasKnownQuota ? 50 : Math.round(effWeekly * 0.65 + effFive * 0.35 + soonResetBonus + proBonus));
+
+      let statusTag = 'ready';
+      let statusLabel = 'Plenty Left';
+      if (!authenticated) {
+        statusTag = 'disconnected';
+        statusLabel = p.error || 'Not Signed In';
+      } else if (!hasKnownQuota) {
+        statusTag = 'unknown';
+        statusLabel = 'Quota Unknown';
+      } else if (effectiveMin <= 15) {
+        statusTag = 'critical';
+        statusLabel = 'Nearly Exhausted';
+      } else if (effWeekly <= 30) {
+        statusTag = 'conserve';
+        statusLabel = 'Low Weekly — Conserve';
+      } else if (soonResetBonus >= 8) {
+        statusTag = 'use-soon';
+        statusLabel = 'Use Before Reset';
+      }
+
+      const entry = {
+        instanceId: p.id,
+        displayName,
+        driver: p.driver,
+        email,
+        plan: p.plan || (p.driver === 'antigravity' ? (hasGemini4 ? 'Google AI Pro' : 'Free Tier') : null),
+        authenticated,
+        access: inst?.access,
+        instanceObserved: Boolean(inst),
+        enabled: inst?.enabled,
+        providerState: inst?.snapshot?.state,
+        aiTest: inst?.aiTest,
+        aiTestError: inst?.aiTestError,
+        error: p.error || null,
+        hasGemini4: p.driver === 'antigravity' ? hasGemini4 : false,
+        geminiSharedModels: p.driver === 'antigravity' ? geminiBucketModels : [],
+        fiveHour,
+        weekly,
+        models,
+        availableModels: availOpts,
+        assignedBots,
+        routingScore,
+        statusTag,
+        statusLabel
+      };
+
+      if (authenticated) accounts.push(entry);
+      else disconnected.push(entry);
+    }
+
+    const isCustomInstance = (id) => /-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(id || ''));
+    const unmetered = [...instancesById.values()]
+      .filter(instance =>
+        !providers.some(provider => provider.id === instance.instanceId) &&
+        (instance.snapshot?.authenticated === true || isCustomInstance(instance.instanceId))
+      )
+      .map(instance => ({
+        instanceId: instance.instanceId,
+        displayName: instance.displayName,
+        driver: instance.driverKind,
+        authenticated: Boolean(instance.snapshot?.authenticated),
+        email: instance.snapshot?.account?.email
+      }));
+
+    if (providers.length === 0) {
+      const cached = allowancesMemCache.value || readAllowancesDiskCache();
+      if (cached && Array.isArray(cached.accounts) && cached.accounts.length > 0) {
+        return {
+          ...cached,
+          ...(instancesData && { unmetered: unmetered.filter(instance =>
+            ![...cached.accounts, ...(cached.disconnected || [])].some(account => account.instanceId === instance.instanceId)) }),
+          stale: true,
+          staleReason: 'Live plan-usage unavailable or timed out; serving last known allowances.'
+        };
+      }
+    }
+
+    // Sort active accounts by routingScore descending (best choice first)
+    accounts.sort((a, b) => b.routingScore - a.routingScore);
+
+    const result = {
+      ok: true,
+      fetchedAt: planUsage?.fetchedAt || new Date().toISOString(),
+      observedAt: Date.now(), includesPlanAccounts: true,
+      accounts,
+      disconnected,
+      unmetered
+    };
+
+    if (result.accounts.length > 0) {
+      allowancesMemCache = { at: Date.now(), value: result };
+      writeAllowancesDiskCache(result);
+    }
+    return result;
+  })();
+
+  if (!refresh) {
+    inFlightAllowances = runPromise;
+  }
+  try {
+    return await runPromise;
+  } finally {
+    if (inFlightAllowances === runPromise) {
+      inFlightAllowances = null;
+    }
+  }
 }

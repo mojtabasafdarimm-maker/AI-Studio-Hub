@@ -6,8 +6,10 @@
 // • hub_calendar_and_reminders: Check upcoming calendar events & reminders, or add a reminder
 import readline from 'node:readline';
 import fs from 'node:fs';
+import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import {
+  OMB_DATA_DIR,
   buildStalledRadar,
   findAgyBin,
   getAutoPilotRecommendation,
@@ -70,6 +72,18 @@ const TOOLS = [
       type: 'object',
       properties: {
         refresh: { type: 'boolean', description: 'Force a live refresh from provider quota endpoints (default true)' }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'hub_attention',
+    description: 'AI Studio Hub attention feed from the free background watchdog: things that need Moji (bots waiting for his answer, stuck or failed hand-offs, failed runs, failed or missed routines, automatic quota account moves, empty accounts) plus a compact allowance summary. Use mode "new" in alert routines (returns only items not yet reported and marks them reported, so each item is told once). Use mode "summary" for a morning health line. Use mode "ack" with keys to dismiss items Moji has handled.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        mode: { type: 'string', enum: ['new', 'summary', 'all', 'ack'], description: 'new = unreported items only (marks them reported); summary = open items + accounts; all = everything incl. dismissed; ack = dismiss keys' },
+        keys: { type: 'array', items: { type: 'string' }, description: 'Item keys to dismiss (mode "ack")' }
       },
       additionalProperties: false
     }
@@ -243,18 +257,53 @@ async function handleToolCall(name, args = {}) {
       }
     }
   }
+  if (name === 'hub_attention') {
+    const mode = String(args.mode || 'summary');
+    try {
+      let res;
+      if (mode === 'ack') {
+        res = await fetch('http://127.0.0.1:4747/api/hub/attention/ack', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ keys: Array.isArray(args.keys) ? args.keys : [] }), signal: AbortSignal.timeout(15000)
+        });
+      } else {
+        const q = mode === 'new' ? '?unnotified=1&mark=1' : mode === 'all' ? '?all=1' : '';
+        res = await fetch(`http://127.0.0.1:4747/api/hub/attention${q}`, { signal: AbortSignal.timeout(15000) });
+      }
+      const data = await res.json().catch(() => ({}));
+      if (mode === 'summary' && data.accounts) {
+        data.healthLine = data.accounts
+          .filter((a) => a.bots?.length || (a.headroom ?? 100) < 50)
+          .map((a) => `${a.displayName} ${a.headroom === null ? '?' : Math.round(a.headroom) + '%'}`)
+          .join(' · ');
+      }
+      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }], isError: !res.ok };
+    } catch (e) {
+      return { content: [{ type: 'text', text: `Hub watchdog unavailable: ${e.message}` }], isError: true };
+    }
+  }
   if (name === 'hub_quota_status' || name === 'hub_account_allowances') {
     const refresh = args.refresh !== false;
     try {
       const res = await fetch(`http://127.0.0.1:4747/api/hub/allowances?refresh=${refresh ? '1' : '0'}`, {
-        signal: AbortSignal.timeout(18000)
+        signal: AbortSignal.timeout(26000)
       });
       if (res.ok) {
-        const data = await res.json();
-        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+        const data = await res.json().catch(() => null);
+        if (data && ((Array.isArray(data.accounts) && data.accounts.length > 0) || (data.disconnected || []).length > 0)) {
+          return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+        }
       }
     } catch {}
-    const fallback = await getUnifiedAccountAllowances({ refresh });
+    let authHeaders = {};
+    try {
+      const tokenPath = path.join(OMB_DATA_DIR, 'master-token.txt');
+      if (fs.existsSync(tokenPath)) {
+        const token = fs.readFileSync(tokenPath, 'utf8').trim();
+        if (token) authHeaders = { Authorization: `Bearer ${token}` };
+      }
+    } catch {}
+    const fallback = await getUnifiedAccountAllowances({ refresh, authHeaders });
     return { content: [{ type: 'text', text: JSON.stringify(fallback, null, 2) }] };
   }
   if (name === 'hub_switch_bot_account') {
@@ -269,7 +318,7 @@ async function handleToolCall(name, args = {}) {
           effort: args.effort,
           variant: args.variant
         }),
-        signal: AbortSignal.timeout(12000)
+        signal: AbortSignal.timeout(60000)
       });
       const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
       return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }], isError: !res.ok };
